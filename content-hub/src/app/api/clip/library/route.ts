@@ -1,6 +1,6 @@
 import { connection } from "next/server";
 import { footageAllows, footageClipper, footageStamp } from "@/lib/clipServer";
-import { listPrefix, readJSON } from "@/lib/footage/store";
+import { listPrefix, readJSON, STORAGE } from "@/lib/footage/store";
 import { PATHS } from "@/lib/footage/types";
 
 // The clipping team's catalog: which records exist and when each changed
@@ -14,7 +14,7 @@ export async function GET(req: Request) {
   try {
     const [metas, folders] = await Promise.all([listPrefix("footage/meta/"), readJSON<string[]>(PATHS.folders)]);
     return Response.json({
-      storage: "blob",
+      storage: STORAGE,
       access: footageStamp(clipper),
       folders: (folders ?? []).filter((f) => footageAllows(clipper, f)),
       items: metas

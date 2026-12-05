@@ -43,14 +43,14 @@ Offer it first for new landing pages, recoloured for the brand.
   chat). Models and prices: `src/lib/models.ts`. Earlier turns go back to the
   API as text only, never replayed thinking blocks. Vercel's own login wall covers
   previews only, so production shows the app's sign-in. The footage
-  library (`/library`, built 23 Oct 2026) is live: private Vercel Blob store
-  `content-hub-footage` (BLOB_READ_WRITE_TOKEN; `.footage-dev/` on disk when
-  it's absent), processing in the uploader's browser (Mediabunny for frames,
+  library (`/library`, built 23 Oct 2026) is live, stored in Cloudflare R2
+  since 5 Dec (see Storage below; `.footage-dev/` on disk locally),
+  processing in the uploader's browser (Mediabunny for frames,
   audio and GPS/date tags; Whisper via Transformers.js from jsDelivr; Claude
   Haiku 5.5 describes frames). The sandbox's Chromium can't decode H.264/AAC,
   so test with VP9/Opus WebM clips. Details in the README. Team sync (built
   23 Oct 2026): cards, stories, voice notes, voice profile and swipe file are
-  one shared document, `hub/state.json` in that Blob store, merged per record
+  one shared document, `hub/state.json` in the same storage, merged per record
   by `updatedAt` with tombstones (`src/lib/hubsync.ts`, `src/lib/sync.ts`,
   `/api/hub`). Every store action that changes a record must bump its
   `updatedAt`, or the change never syncs. Reset and restore replace the hub
@@ -121,12 +121,26 @@ Offer it first for new landing pages, recoloured for the brand.
   Uploads (5 Dec): every dropped video gets its record at once
   (`uploaded: false`, `api.createMany`) and a note in IndexedDB
   (`lib/footage/pending.ts`: file handle or dropped-folder handle, multipart
-  id, pieces landed); `lib/footage/transfer.ts` sends pieces (Blob client
-  multipart; locally `dev-upload` with `start`/`part`/`complete`), waits out
+  id, pieces landed); `lib/footage/transfer.ts` sends pieces (R2 signed
+  piece links; locally `dev-upload` with `start`/`part`/`complete`), waits out
   offline, cuts stalls, and resumes after a reload (`resumeUploads`, also run
   from AppShell). Chrome needs a click to read a handle again (`resumeAll`,
   the Resume button); without handles, dropping the same name+size finishes
   the old record. Test with OPFS handles standing in for the pickers.
+  Storage (5 Dec 2026): everything (hub, footage, Studio assets, proofs) is
+  in the Cloudflare R2 bucket `content-hub-footage` (Vercel env `R2_*`;
+  `lib/footage/r2.ts`, `store.ts`). Vercel Blob on the Hobby plan (1 GB, 2,000
+  upload ops a month, a 30-day lock when exceeded) is why big uploads never
+  finished; check the plan before picking storage. Files go browser to R2
+  directly: `/api/library/r2-upload` signs pieces, `/api/library/file`
+  redirects to a 12-hour signed link (`?download=<name>` to save). The move
+  from Blob runs from `after()` in `/api/hub` and `/api/library` until
+  `_storage/moved-from-blob.json` exists. The bucket's CORS must allow the
+  hub's origin (GET/PUT/HEAD, expose ETag). Two traps: never cancel an unread
+  R2 response body under Next's fetch (it hangs the request; read it), and
+  R2 gzips JSON and weakens its ETag unless asked for `identity`. Test with
+  `R2_PREFIX=test-x/` + `R2_MOVE_FROM_LOCAL=1`, the browser at the real
+  hostname through a local TLS front (CORS).
   If the stored hub is wiped, browsers that
   synced before put everything back (the hub's `rev` going backwards, or no
   stored file, is the signal).

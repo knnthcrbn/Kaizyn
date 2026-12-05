@@ -1,6 +1,6 @@
 // Where Studio keeps the files it needs besides footage: uploaded fonts (for
 // faces like Druk Wide that can't ship with the app) and music. Same private
-// Blob store as the footage, shared by the team.
+// storage as the footage (R2), shared by the team.
 
 export type AssetKind = "fonts" | "audio";
 

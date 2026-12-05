@@ -18,7 +18,9 @@ export async function GET(req: Request) {
   if (!drop?.footageId) return new Response("Not found", { status: 404 });
   const f = await readJSON<Footage>(PATHS.meta(drop.footageId));
   if (!f?.uploaded) return new Response("Not found", { status: 404 });
-  const res = await serveFile(f.file.path, req.headers.get("range"), f.file.type || undefined);
-  if (q.get("download")) res.headers.set("Content-Disposition", `attachment; filename="${f.file.name.replace(/[^\w.\- ]+/g, "_")}"`);
-  return res;
+  return serveFile(f.file.path, req.headers.get("range"), {
+    contentType: f.file.type || undefined,
+    download: q.get("download") ? f.file.name : undefined,
+    short: true,
+  });
 }

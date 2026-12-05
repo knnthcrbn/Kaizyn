@@ -8,7 +8,7 @@ import { audioWindows, frameInterval, probe, sampleFrames, sampleStoryboard, typ
 import { transcribe, onModelDownload } from "./whisper";
 import { allPending, dropPending, savePending, type Pending } from "./pending";
 import { FileGone, keepTrying, uploadResumable, type Wait } from "./transfer";
-import { PATHS, type Footage, type FootageLine, type FootagePatch, type FootageShot, type FootageThumbs } from "./types";
+import { PATHS, type Footage, type FootageLine, type FootagePatch, type FootageShot, type FootageThumbs, type Storage } from "./types";
 
 // The shared footage library as this browser sees it, plus the videos this
 // browser is uploading or processing right now. Records live on the server;
@@ -34,7 +34,8 @@ export interface Job {
 interface LibraryState {
   loaded: boolean;
   error?: string;
-  storage: "blob" | "local";
+  /** Known once the catalog has loaded. */
+  storage: Storage | null;
   items: Record<string, Footage>;
   folders: string[];
   jobs: Record<string, Job>;
@@ -42,7 +43,7 @@ interface LibraryState {
 
 export const useLibrary = create<LibraryState>(() => ({
   loaded: false,
-  storage: "blob",
+  storage: null,
   items: {},
   folders: [],
   jobs: {},
@@ -77,6 +78,15 @@ interface ClipMemo {
   hidden: Record<string, number>;
 }
 const MEMO_KEY = "clip-hidden-v1";
+
+/** Which storage uploads go to; asks the server if the catalog hasn't loaded (or failed to). */
+export async function storageNow(): Promise<Storage> {
+  const known = useLibrary.getState().storage;
+  if (known) return known;
+  const { storage } = await api.catalog();
+  useLibrary.setState({ storage });
+  return storage;
+}
 
 /** Loads the catalog, fetching only records that changed since this browser last saw them. */
 export function loadLibrary(force = false) {
@@ -500,7 +510,7 @@ function queueUpload(id: string) {
         }
         setJob(id, { upload: sentPct(o.p) ?? 0, ...(prActive.has(id) ? {} : { stage: "uploading" }) });
         await uploadResumable(o.p, file, {
-          storage: useLibrary.getState().storage,
+          storage: await keepTrying(storageNow, ac.signal, onWait),
           signal: ac.signal,
           onProgress: (pct) => setJob(id, { upload: pct }),
           onWait,

@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import { Download, LoaderCircle, Share } from "lucide-react";
 import { cx } from "@/components/ui";
-import { fileUrl } from "@/lib/footage/api";
+import { downloadUrl, fileUrl } from "@/lib/footage/api";
 import type { PostVideo } from "@/lib/types";
 
 /**
@@ -34,7 +34,8 @@ export function VideoButton({ video, className }: { video: PostVideo; className?
     const probe = new File([], video.name, { type: "video/mp4" });
     if (!phone || !navigator.canShare?.({ files: [probe] })) {
       const a = document.createElement("a");
-      a.href = url;
+      // The file lives on another site (R2), where a link's "download" is ignored; the server marks it instead.
+      a.href = downloadUrl(video.path, video.name);
       a.download = video.name;
       a.click();
       return;

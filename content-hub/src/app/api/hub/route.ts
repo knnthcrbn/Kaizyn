@@ -1,10 +1,17 @@
-import { connection } from "next/server";
+import { after, connection } from "next/server";
+import { moveIn } from "@/lib/footage/store";
 import { HubBusy, loadHub, saveOps } from "@/lib/hubServer";
 import { cleanOps, emptyDoc, normalizeDoc } from "@/lib/hubsync";
+
+// Room for the move from Blob (below) to copy a few big files per run.
+export const maxDuration = 300;
 
 /** The shared hub. `?since=<etag>` answers { unchanged: true } when nothing moved. */
 export async function GET(req: Request) {
   await connection();
+  // Every open tab checks in about once a minute, so the move from Blob to R2
+  // (which runs after answering, a few minutes at a time) finishes on its own.
+  after(() => moveIn().catch((e) => console.error(`[move] ${(e as Error).message}`)));
   const since = new URL(req.url).searchParams.get("since");
   try {
     const { data, etag } = await loadHub();

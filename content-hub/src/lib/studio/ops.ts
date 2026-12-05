@@ -3,7 +3,7 @@
 // The bigger Studio actions: cutting the dead space, slicing out a selection,
 // auto captions, AI zoom, and putting fonts and music in shared storage.
 import { fileUrl, uploadVideo } from "../footage/api";
-import { useLibrary } from "../footage/library";
+import { storageNow, useLibrary } from "../footage/library";
 import type { Footage } from "../footage/types";
 import { transcribe } from "../footage/whisper";
 import { uid, useHub } from "../store";
@@ -265,7 +265,7 @@ export function clearZooms(editId: string, onlyAuto = false) {
 /** Puts a font or song in shared storage and returns where. */
 export async function uploadAsset(kind: AssetKind, file: File, onProgress?: (pct: number) => void) {
   const path = studioPath(kind, uid(), file.name);
-  await uploadVideo(file, path, useLibrary.getState().storage, onProgress ?? (() => {}), undefined, contentTypeFor(file.name, file.type));
+  await uploadVideo(file, path, await storageNow(), onProgress ?? (() => {}), undefined, contentTypeFor(file.name, file.type));
   return path;
 }
 

@@ -18,7 +18,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { downloadInPieces, fileUrl } from "@/lib/footage/api";
+import { downloadInPieces, downloadUrl, fileUrl } from "@/lib/footage/api";
 import {
   allFolders,
   deleteFootage,
@@ -196,7 +196,7 @@ export function Detail({ id, at, terms, onClose, readOnly = false }: { id: strin
               )}
               {item.uploaded && (
                 <a
-                  href={fileUrl(item.file.path)}
+                  href={downloadUrl(item.file.path, item.file.name)}
                   download={item.file.name}
                   onClick={async (e) => {
                     if (saving != null) return e.preventDefault();
@@ -205,7 +205,7 @@ export function Detail({ id, at, terms, onClose, readOnly = false }: { id: strin
                       setSaving(0);
                       const ok = await downloadInPieces(item.file.path, item.file.name, item.file.size, setSaving);
                       // No save dialog in this browser: let the plain link do it.
-                      if (!ok) window.location.href = fileUrl(item.file.path);
+                      if (!ok) window.location.href = downloadUrl(item.file.path, item.file.name);
                     } catch (err) {
                       if ((err as Error).name !== "AbortError") alert((err as Error).message);
                     } finally {

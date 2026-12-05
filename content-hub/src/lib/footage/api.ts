@@ -1,6 +1,6 @@
 "use client";
 
-import type { Footage, FootagePatch, FootageShot, FootageThumbs, LibrarySettings } from "./types";
+import type { Footage, FootagePatch, FootageShot, FootageThumbs, LibrarySettings, Storage } from "./types";
 
 async function json<T>(res: Response): Promise<T> {
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
@@ -29,13 +29,15 @@ const route = (path: string) => {
 };
 
 export const fileUrl = (path: string) => route(`/file?path=${encodeURIComponent(path)}`);
+/** The same file, saved under `name` rather than played (a plain link to storage can't be told to download). */
+export const downloadUrl = (path: string, name: string) => `${fileUrl(path)}&download=${encodeURIComponent(name)}`;
 /** A video's hover-scrub frames; `v` changes when they're remade, so the browser can keep them. */
 export const storyUrl = (id: string, v: number) => route(`/story?id=${id}&v=${v}`);
 
 export const api = {
   catalog: () =>
     fetch(route(""), { cache: "no-store" }).then((r) =>
-      json<{ storage: "blob" | "local"; folders: string[]; items: { id: string; updatedAt: number }[]; access?: string }>(r),
+      json<{ storage: Storage; folders: string[]; items: { id: string; updatedAt: number }[]; access?: string }>(r),
     ),
   items: (ids: string[]) => send(route("/items"), "POST", { ids }).then((r) => json<{ items: Footage[]; hidden?: string[] }>(r)),
   create: (item: Footage) => send("/api/library/item", "POST", item).then((r) => json<{ item: Footage }>(r)),
@@ -57,17 +59,27 @@ export const api = {
   place: (lat: number, lon: number) => fetch(`/api/library/place?lat=${lat}&lon=${lon}`).then((r) => json<{ place: string }>(r)),
 };
 
-/** Puts a video into storage: straight to Blob in production, through the dev route locally. */
+/** Puts a file into storage: straight to R2 (or Blob) in production, through the dev route locally. */
 export async function uploadVideo(
   file: File,
   path: string,
-  storage: "blob" | "local",
+  storage: Storage,
   onProgress: (pct: number) => void,
   signal?: AbortSignal,
   type?: string,
 ) {
   // Studio's fonts and music come through here too, with their own type.
   const contentType = type || file.type || (/\.mov$/i.test(file.name) ? "video/quicktime" : "video/mp4");
+  if (storage === "r2") {
+    // The same pieces as a library upload, kept for this visit only.
+    const { uploadResumable } = await import("./transfer");
+    await uploadResumable(
+      { id: "", path, name: file.name, size: file.size, lastModified: file.lastModified, type: contentType, folder: "", created: true, uploaded: false, analyse: false, addedAt: Date.now() },
+      file,
+      { storage, signal: signal ?? new AbortController().signal, onProgress, onWait: () => {}, save: () => {} },
+    );
+    return;
+  }
   if (storage === "blob") {
     const { upload } = await import("@vercel/blob/client");
     await upload(path, file, {

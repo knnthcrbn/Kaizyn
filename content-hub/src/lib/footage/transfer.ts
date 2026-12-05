@@ -1,12 +1,13 @@
 "use client";
 
 import type { Pending, SentPart } from "./pending";
+import type { Storage } from "./types";
 
 // Uploads a video in pieces that are remembered as they land, so a refresh, a
 // dropped connection or a sleeping laptop costs at most the pieces in flight,
 // never the whole file. In production the pieces go straight from the browser
-// to Blob as a multipart upload (the hub's functions only sign it); locally
-// they go to the dev route, which keeps them the same way.
+// to R2 (Blob before 5 Dec 2026) as a multipart upload, the hub's functions
+// only sign it; locally they go to the dev route, which keeps them the same way.
 
 /** The file on disk can't be read any more (moved, renamed, unplugged). */
 export class FileGone extends Error {
@@ -17,11 +18,10 @@ export class FileGone extends Error {
 class StartOver extends Error {}
 
 class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
+  readonly status: number;
+  constructor(status: number, message: string) {
     super(message);
+    this.status = status;
   }
 }
 
@@ -91,14 +91,80 @@ const blob: Backend = {
   },
 };
 
-// ---------------------------------------------------------------- local
-
 async function call<T>(url: string, init: RequestInit): Promise<T> {
   const res = await fetch(url, init);
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) throw new HttpError(res.status, data.error ?? `Upload failed (${res.status}).`);
   return data;
 }
+
+// ---------------------------------------------------------------- R2
+
+const r2Call = <T>(body: Record<string, unknown>, signal: AbortSignal) =>
+  call<T>("/api/library/r2-upload", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
+
+// Piece links are signed 20 at a time and last an hour; kept for 45 minutes.
+const links = new Map<string, { url: string; at: number }>();
+const LINK_FOR = 45 * 60 * 1000;
+const linkKey = (uploadId: string, n: number) => `${uploadId}#${n}`;
+
+async function linkFor(p: Pending, n: number, signal: AbortSignal) {
+  const { uploadId } = p.mpu!;
+  const hit = links.get(linkKey(uploadId, n));
+  if (hit && Date.now() - hit.at < LINK_FOR) return hit.url;
+  const sent = new Set(p.mpu!.parts.map((x) => x.partNumber));
+  const want: number[] = [];
+  for (let k = n; want.length < 20 && k <= 10_000; k++) if (!sent.has(k)) want.push(k);
+  const { urls } = await r2Call<{ urls: Record<string, string> }>({ action: "sign", path: p.path, uploadId, parts: want }, signal);
+  const at = Date.now();
+  for (const [k, url] of Object.entries(urls)) links.set(linkKey(uploadId, Number(k)), { url, at });
+  if (!urls[n]) throw new HttpError(500, "Couldn't sign the upload.");
+  return urls[n];
+}
+
+/** PUTs one piece to its signed link; R2 answers with the piece's ETag. */
+function putPiece(url: string, body: ArrayBuffer, signal: AbortSignal, onProgress: (loaded: number) => void) {
+  return new Promise<string>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url);
+    xhr.upload.onprogress = (e) => onProgress(e.loaded);
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const etag = xhr.getResponseHeader("ETag");
+        // Without it the piece can't be joined: the bucket's CORS policy has to expose ETag.
+        return etag ? resolve(etag) : reject(new HttpError(500, "Storage didn't confirm the piece (its CORS policy must expose ETag)."));
+      }
+      const code = xhr.responseText.match(/<Code>([^<]+)<\/Code>/)?.[1] ?? "";
+      reject(new HttpError(code === "NoSuchUpload" ? 404 : xhr.status, `Upload failed (${xhr.status}${code ? ` ${code}` : ""}).`));
+    };
+    xhr.onerror = () => reject(new Error("Connection problem."));
+    xhr.onabort = () => reject(abortError());
+    signal.addEventListener("abort", () => xhr.abort(), { once: true });
+    xhr.send(body);
+  });
+}
+
+const r2: Backend = {
+  // As for Blob: 640 pieces for 10 GB, seconds lost to a dropped connection.
+  // R2 needs every piece but the last to be the same size, which this is.
+  partSize: 16 * 1024 * 1024,
+  start: (p, signal) => r2Call({ action: "start", path: p.path, type: p.type }, signal),
+  async part(p, n, body, signal, onProgress) {
+    const url = await linkFor(p, n, signal);
+    try {
+      return { partNumber: n, etag: await putPiece(url, body, signal, onProgress) };
+    } catch (e) {
+      // A link that ran out (403) is signed again on the next try.
+      links.delete(linkKey(p.mpu!.uploadId, n));
+      throw e;
+    }
+  },
+  async complete(p, parts, signal) {
+    await r2Call({ action: "complete", path: p.path, uploadId: p.mpu!.uploadId, parts }, signal);
+  },
+};
+
+// ---------------------------------------------------------------- local
 const devUrl = (p: Pending, extra: string) => `/api/library/dev-upload?path=${encodeURIComponent(p.path)}&${extra}`;
 
 const local: Backend = {
@@ -230,7 +296,7 @@ async function readPiece(file: File, start: number, end: number) {
 }
 
 export interface UploadHooks {
-  storage: "blob" | "local";
+  storage: Storage;
   signal: AbortSignal;
   onProgress: (pct: number) => void;
   onWait: (w: Wait) => void;
@@ -245,7 +311,7 @@ const AT_ONCE = 3;
  * already sent. Mutates `p.mpu` as pieces land and hands it to `save`.
  */
 export async function uploadResumable(p: Pending, file: File, h: UploadHooks): Promise<void> {
-  const be = h.storage === "blob" ? blob : local;
+  const be = h.storage === "r2" ? r2 : h.storage === "blob" ? blob : local;
   for (let attempt = 0; ; attempt++) {
     try {
       await upload(p, file, be, h);
@@ -264,9 +330,10 @@ export async function uploadResumable(p: Pending, file: File, h: UploadHooks): P
 
 async function upload(p: Pending, file: File, be: Backend, h: UploadHooks) {
   const { signal } = h;
-  if (!p.mpu || p.mpu.partSize !== be.partSize) {
+  // Pieces sent to another storage (Blob, before the move to R2) can't be joined here.
+  if (!p.mpu || p.mpu.partSize !== be.partSize || (p.mpu.store ?? "blob") !== h.storage) {
     const started = await persist(() => guarded(signal, (s) => be.start(p, s)), p.path, signal, h.onWait);
-    p.mpu = { ...started, partSize: be.partSize, parts: [] };
+    p.mpu = { ...started, partSize: be.partSize, parts: [], store: h.storage };
     h.save(p);
   }
   const mpu = p.mpu;

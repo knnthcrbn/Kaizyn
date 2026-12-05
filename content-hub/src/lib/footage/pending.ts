@@ -1,6 +1,7 @@
 "use client";
 
 import { createStore, del, entries, set } from "idb-keyval";
+import type { Storage } from "./types";
 
 // The videos this browser still owes the library, kept in IndexedDB so a
 // refresh, a crash or a closed laptop doesn't lose them. Each entry holds a
@@ -34,7 +35,7 @@ export interface Pending {
   /** Whether the record exists on the server yet (not when dropped offline). */
   created: boolean;
   /** A multipart upload in progress: the parts already stored. */
-  mpu?: { uploadId: string; key: string; partSize: number; parts: SentPart[] };
+  mpu?: { uploadId: string; key: string; partSize: number; parts: SentPart[]; store?: Storage };
   uploaded: boolean;
   /** Still to be transcribed and described. */
   analyse: boolean;

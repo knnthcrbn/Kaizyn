@@ -150,7 +150,7 @@ reads them once more. Code: `src/components/library/Scrub.tsx`.
 videos still waiting their turn were lost on a refresh). The moment videos
 are dropped, every one is saved: a record in the library ("Not uploaded
 yet") and a note in this browser (IndexedDB `content-hub-uploads`) of the
-file and how far it got. Each file goes up in pieces (16 MB to Blob, three
+file and how far it got. Each file goes up in pieces (16 MB, straight to R2, three
 at a time, two files at once), and each piece is noted as it lands, so:
 
 - **Internet drops:** the upload waits ("Waiting for internet") and carries
@@ -182,13 +182,51 @@ Code: `src/lib/footage/transfer.ts` (pieces, retries, waits),
 (`addIncoming`, `resumeUploads`, `resumeAll`), `src/components/library/drop.ts`
 (handles from a drop or the browser's own pickers).
 
-Videos live in a private Vercel Blob store (`content-hub-footage`) and only
-reach a browser through the signed-in hub (`/api/library/file`, with Range
-for scrubbing). Records are JSON per video in the same store, so the whole
-team sees the same library. Without `BLOB_READ_WRITE_TOKEN` (local
-development) everything goes to `.footage-dev/` on disk instead. Any
-teammate can re-run processing on a stored video ("Process now"/"Process
-again"), reading it from storage. Code: `src/lib/footage/`,
+**Storage is Cloudflare R2** (bucket `content-hub-footage`, since 5 Dec 2026):
+videos, their records (JSON per video), storyboards, Studio's fonts and
+music, clippers' proof screenshots and the shared hub itself. Files never
+pass through the hub's functions: uploads go from the browser to R2 in
+pieces the hub signs (`/api/library/r2-upload`), and watching, scrubbing,
+processing and downloading go through `/api/library/file`, which checks the
+sign-in (or a clipper's key and folders) and redirects to a signed R2 link
+good for 12 hours. Any teammate can re-run processing on a stored video
+("Process now"/"Process again"), reading it from storage.
+
+- **Why not Vercel Blob any more:** the hub ran on Blob on Vercel's free plan,
+  which allows 1 GB of storage in all and 2,000 upload operations a month
+  (every 16 MB piece is one), and going over any limit locks the store for
+  30 days. A single 5 GB camera file could never fit, which is why big
+  uploads never finished.
+- **Settings (Vercel → content-hub → Environment Variables):** `R2_ACCOUNT_ID`,
+  `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` (an R2 Account API
+  token "content-hub", Object Read & Write on this bucket only). To change the
+  key, roll it in Cloudflare (R2 → Manage API tokens), paste both new halves
+  here and redeploy. With no R2 settings the hub falls back to Blob
+  (`BLOB_READ_WRITE_TOKEN`), and with neither (local development) to
+  `.footage-dev/` on disk.
+- **The bucket's CORS policy** must allow GET, PUT and HEAD from the hub's
+  address (`https://content-hub-theta-one.vercel.app`) and expose `ETag`, or
+  uploads stop with "Storage didn't confirm the piece". A new domain for the
+  hub goes into AllowedOrigins too; preview deployments aren't in it, so they
+  can't upload or play video.
+- **The move from Blob** happens by itself: while `BLOB_READ_WRITE_TOKEN` is
+  still set, anything not yet in R2 is read from Blob (and copied across on
+  the way), and each hub and library request copies more in the background
+  (`after()`), never over a newer copy in R2 (`If-None-Match: *`). When all
+  of it is across, `_storage/moved-from-blob.json` is written and Blob is
+  never asked again. Blob keeps its copy as a backup; the Vercel logs show
+  `[move]` lines while it runs.
+- **Cost:** $0.015 per GB a month after the first 10 GB (1 TB is about $15),
+  nothing for watching or downloading, and the operations a library this size
+  uses fall inside the free allowance.
+- **Testing:** `R2_PREFIX=test-x/` puts everything under a throwaway prefix in
+  the bucket; `R2_MOVE_FROM_LOCAL=1` makes `.footage-dev/` stand in for Blob,
+  to try the move. A browser test has to run at the hub's real address for
+  CORS (map the name to a local TLS front). `R2_DEBUG=1` logs every R2
+  request.
+
+Code: `src/lib/footage/r2.ts` (R2 requests and signed links),
+`src/lib/footage/store.ts` (the three kinds of storage and the move),
 `src/app/api/library/`, `src/app/library/`.
 
 **The clipping team's footage** (`/clip/footage#k=…`, no hub password): in a
@@ -199,13 +237,14 @@ quality and **Download original**, read-only: no folder, tag or note editing,
 no processing, no About note, and GPS reduced to the city. Every call goes
 through `/api/clip/library/*`, which checks the key and the folder on each
 request (a video outside their folders is a 404, its file included), so
-taking access away works within about 20 seconds. A **Raw footage** card on
+taking access away works within about 20 seconds for anything they open
+next; a video they already had open plays on until its signed link runs out
+(2 hours for clippers). A **Raw footage** card on
 their `/clip` page links to it. Code: `src/app/clip/footage/`,
 `src/app/api/clip/library/`, `clipServer.footageFor`.
 
-**At scale:** storage on Vercel Blob is about $0.023 per GB a month (5 TB is
-roughly $115 a month), and every byte watched or downloaded passes through
-the hub's functions and is billed as data transfer. The catalog loads every
+**At scale:** R2 storage is about $15 per TB a month (5 TB is roughly $75),
+and watching or downloading costs nothing. The catalog loads every
 video's record into the browser and searches there; that's fine into the
 low thousands of videos, and search should move to the server before tens
 of thousands. Chrome on some computers can't play HEVC (iPhone "High
@@ -475,7 +514,7 @@ notes, voice profile, swipe file and streak, and the same footage library.
 Claude chats stay on each device (IndexedDB).
 
 **Team sync** keeps each browser's copy in step with one document on the
-server, `hub/state.json` in the same private Blob store as the footage
+server, `hub/state.json` in the same private R2 bucket as the footage
 (`.footage-dev/` when run locally):
 
 - Edits save in the browser first, as before, then go up a few seconds
@@ -483,9 +522,9 @@ server, `hub/state.json` in the same private Blob store as the footage
   people's edits come down every minute while someone is using the tab, and
   whenever it comes back into view. The cloud in the top bar shows the state;
   click it to sync now.
-- Every save and check is a Blob operation the Vercel plan counts, so a tab
-  nobody has touched for 5 minutes stops checking, and the server answers
-  repeat checks from memory for 20 seconds. Each save numbers the hub
+- A tab nobody has touched for 5 minutes stops checking, and the server
+  answers repeat checks from memory for 20 seconds (from Blob's days, when
+  every check counted against the plan; on R2 they're within the free reads). Each save numbers the hub
   (`rev`), so a browser never steps back to an older copy.
 - Each card, story, voice note and swipe item keeps its own `updatedAt`, and
   the newest copy wins, one record at a time. Two people working on
@@ -494,7 +533,8 @@ server, `hub/state.json` in the same private Blob store as the footage
 - A deleted record leaves a dated tombstone, so a browser with an old copy
   can't bring it back.
 - Offline edits wait in the browser and go up when it's back online.
-- The server writes only if nobody wrote in between (Blob `ifMatch`), and
+- The server writes only if nobody wrote in between (`If-Match` on R2, asked
+  for uncompressed so its version tag stays exact), and
   otherwise re-reads and merges again, so simultaneous saves all land.
 - **Reset** and **Restore from backup** replace the hub for the whole team.
   They start a new generation, and every browser takes it on its next sync.

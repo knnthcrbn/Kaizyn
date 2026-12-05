@@ -4,18 +4,21 @@ import { isFootageFile } from "@/lib/footage/types";
 import { isProofPath } from "@/lib/clipServer";
 import { isStudioFile } from "@/lib/studio/paths";
 
-// Streams a stored video (with Range) to the signed-in browser. The store is
+// A stored video for the signed-in browser: a redirect to a signed R2 link
+// (or, on Blob and locally, the file itself with Range). The store is
 // private, so this is the only way to watch or process a file. Studio's fonts
-// and music come through here too.
+// and music come through here too. ?download=<name> saves it under that name.
 export const maxDuration = 300;
 
 export async function GET(req: Request) {
   await connection();
-  const p = new URL(req.url).searchParams.get("path") ?? "";
+  const q = new URL(req.url).searchParams;
+  const p = q.get("path") ?? "";
+  const download = q.get("download")?.slice(0, 200) || undefined;
   // Clippers' proof screenshots come through here too, for the review screen.
   if (!isFootageFile(p) && !isStudioFile(p) && !isProofPath(p)) return new Response("Bad path", { status: 400 });
   try {
-    return await serveFile(p, req.headers.get("range"));
+    return await serveFile(p, req.headers.get("range"), { download });
   } catch (err) {
     return new Response(`Couldn't read the file: ${(err as Error).message}`, { status: 502 });
   }

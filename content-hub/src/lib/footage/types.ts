@@ -92,6 +92,9 @@ export type FootagePatch = Omit<Partial<Footage>, "steps" | "errors"> & {
 /** Per-shot thumbnails, kept apart from the record so the catalog stays light. */
 export type FootageThumbs = Record<number, string>;
 
+/** Where the hub keeps files: Cloudflare R2, Vercel Blob (before 5 Dec 2026), or a folder on disk in development. */
+export type Storage = "r2" | "blob" | "local";
+
 export const PATHS = {
   file: (id: string, name: string) => `footage/files/${id}/${name.replace(/[^\w.\-]+/g, "_").slice(-120)}`,
   meta: (id: string) => `footage/meta/${id}.json`,
