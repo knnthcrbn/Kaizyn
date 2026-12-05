@@ -284,3 +284,43 @@ function guessType(p: string) {
     }[ext ?? ""] ?? "application/octet-stream"
   );
 }
+
+// ---------------------------------------------------------------- local pieces
+// Development's stand-in for a Blob multipart upload: pieces are kept on disk
+// under an upload id and joined in order at the end, so resuming an upload
+// can be tried without Blob.
+
+const PARTS = ".parts";
+const validUpload = (id: string) => /^[a-z0-9]{8,40}$/.test(id);
+
+export async function localPartsStart() {
+  const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  await fs.mkdir(local(`${PARTS}/${id}`), { recursive: true });
+  return id;
+}
+
+/** Saves piece `n`; false if the upload id isn't known (never started, or already joined). */
+export async function localPartWrite(id: string, n: number, body: ReadableStream<Uint8Array>) {
+  if (!validUpload(id) || !Number.isInteger(n) || n < 1 || n > 10_000) return false;
+  const dir = local(`${PARTS}/${id}`);
+  if (!(await fs.stat(dir).catch(() => null))) return false;
+  await writeStream(`${PARTS}/${id}/${n}.tmp`, body);
+  await fs.rename(local(`${PARTS}/${id}/${n}.tmp`), local(`${PARTS}/${id}/${n}`));
+  return true;
+}
+
+/** Joins the pieces into `dest`; false if any is missing. */
+export async function localPartsComplete(id: string, numbers: number[], dest: string) {
+  if (!validUpload(id) || !numbers.length) return false;
+  const sorted = [...numbers].sort((a, b) => a - b);
+  for (const n of sorted) if (!(await fs.stat(local(`${PARTS}/${id}/${n}`)).catch(() => null))) return false;
+  await fs.mkdir(path.dirname(local(dest)), { recursive: true });
+  const out = await fs.open(local(dest), "w");
+  try {
+    for (const n of sorted) await out.write(await fs.readFile(local(`${PARTS}/${id}/${n}`)));
+  } finally {
+    await out.close();
+  }
+  await fs.rm(local(`${PARTS}/${id}`), { recursive: true, force: true });
+  return true;
+}

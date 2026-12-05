@@ -9,13 +9,15 @@ import {
   Layers,
   LoaderCircle,
   Pencil,
+  Play,
   Sparkles,
   Trash2,
   Upload,
+  WifiOff,
 } from "lucide-react";
 import { Button, cx, PageHeader } from "@/components/ui";
 import { Detail } from "@/components/library/Detail";
-import { pickedFromDrop, pickedFromInput, type Picked } from "@/components/library/drop";
+import { pickedFromDrop, pickedFromInput, pickFolder, pickVideos, type Picked } from "@/components/library/drop";
 import { AboutDialog } from "@/components/library/AboutDialog";
 import { Results } from "@/components/library/Results";
 import { ScrubPoster } from "@/components/library/Scrub";
@@ -23,7 +25,7 @@ import { SearchBar, useFootageSearch } from "@/components/library/SearchBar";
 import { formatDate, statusOf } from "@/components/library/shared";
 import {
   addFolder,
-  addVideos,
+  addIncoming,
   allFolders,
   deleteFolder,
   isVideoFile,
@@ -31,8 +33,12 @@ import {
   makeStoryboards,
   needsStory,
   renameFolder,
+  resumeAll,
+  resumeUploads,
   updateFootage,
   useLibrary,
+  waitingHere,
+  type Added,
 } from "@/lib/footage/library";
 import { timecode } from "@/lib/footage/search";
 import type { Footage } from "@/lib/footage/types";
@@ -67,9 +73,12 @@ function Library() {
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
+  const [added, setAdded] = useState<Added | null>(null);
+  const [resuming, setResuming] = useState(false);
 
   useEffect(() => {
-    void loadLibrary(true);
+    // Uploads a refresh or a lost connection stopped carry on from here.
+    void loadLibrary(true).then(() => resumeUploads());
     // A shared link: /library?v=<id>&t=<seconds>
     const params = new URLSearchParams(window.location.search);
     const v = params.get("v");
@@ -81,14 +90,13 @@ function Library() {
   const add = useCallback(
     async (picked: Picked[]) => {
       const videos = picked.filter((p) => isVideoFile(p.file));
+      if (!videos.length) return;
       // Dropped folders become folders here, under the one being viewed.
-      const byFolder = new Map<string, File[]>();
-      for (const p of videos) {
-        const target = [folder, p.dir].filter(Boolean).join("/");
-        byFolder.set(target, [...(byFolder.get(target) ?? []), p.file]);
-      }
-      for (const f of byFolder.keys()) if (f && !folders.includes(f)) await addFolder(f);
-      for (const [f, files] of byFolder) await addVideos(files, f);
+      const list = videos.map((p) => ({ ...p, folder: [folder, p.dir].filter(Boolean).join("/") }));
+      for (const f of new Set(list.map((x) => x.folder))) if (f && !folders.includes(f)) await addFolder(f);
+      // Saved the moment they're dropped; a file already here is left alone,
+      // and one that stopped part way finishes into its old record.
+      setAdded(await addIncoming(list, { skipExisting: true }));
     },
     [folder, folders],
   );
@@ -104,7 +112,14 @@ function Library() {
   // "All footage" is everything, newest first; a folder shows what's directly in it.
   const inFolder = folder ? items.filter((i) => i.folder === folder) : items;
   const subfolders = folders.filter((f) => (folder ? f.startsWith(`${folder}/`) : true) && f.split("/").length === (folder ? folder.split("/").length + 1 : 1));
-  const busy = Object.values(jobs).filter((j) => j.stage !== "done" && j.stage !== "error").length;
+  const busy = Object.values(jobs).filter((j) => j.stage !== "done" && j.stage !== "error" && j.stage !== "paused").length;
+  const offline = Object.values(jobs).some((j) => j.wait === "internet");
+  // Uploads this browser started that stopped: Resume carries them on; a file it can't find needs dropping again.
+  const waiting = waitingHere(jobs);
+  const needFile = waiting.filter((o) => jobs[o.p.id]?.wait === "file").length;
+  const canResume = waiting.length - needFile;
+  // Started on another computer or browser (or before uploads could resume) and never finished.
+  const unfinished = loaded ? items.filter((i) => !i.uploaded && !jobs[i.id]) : [];
   // Videos that can't be scrubbed on hover yet: added before previews existed, or Studio's exports.
   const noPreview = loaded ? items.filter((i) => needsStory(i) && !jobs[i.id]) : [];
 
@@ -128,10 +143,10 @@ function Library() {
             <Button variant="ghost" onClick={() => setTeaching(true)} title="What Claude should know about you when it labels your footage" data-library-about>
               <Sparkles className="size-3.5" /> Teach Claude about you
             </Button>
-            <Button onClick={() => folderInput.current?.click()}>
+            <Button onClick={async () => (await pickFolder().then((p) => (p ? add(p) : folderInput.current?.click())))} data-library-pick-folder>
               <FolderInput className="size-3.5" /> Upload a folder
             </Button>
-            <Button variant="primary" onClick={() => fileInput.current?.click()}>
+            <Button variant="primary" onClick={async () => (await pickVideos().then((p) => (p ? add(p) : fileInput.current?.click())))} data-library-pick-videos>
               <Upload className="size-3.5" /> Upload videos
             </Button>
             <input
@@ -173,9 +188,59 @@ function Library() {
               <Results results={results} onOpen={(id, at) => setOpen({ id, at })} />
             ) : (
               <>
+                {added && (added.added > 0 || added.resumed > 0 || added.skipped > 0) && (
+                  <p className="mb-3 flex flex-wrap items-center gap-x-2 text-xs text-muted" data-library-added>
+                    {[
+                      added.added && `Saved ${added.added} new video${added.added === 1 ? "" : "s"}`,
+                      added.resumed && `finishing ${added.resumed} that stopped part way`,
+                      added.skipped && `skipped ${added.skipped} already in the library`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                    .
+                    <button onClick={() => setAdded(null)} className="text-faint hover:text-ink">
+                      OK
+                    </button>
+                  </p>
+                )}
                 {busy > 0 && (
-                  <p className="mb-3 flex items-center gap-2 text-xs text-muted">
-                    <LoaderCircle className="size-3.5 animate-spin" /> Working on {busy} video{busy === 1 ? "" : "s"}. Keep this tab open until they finish.
+                  <p className="mb-3 flex items-center gap-2 text-xs text-muted" data-library-busy>
+                    {offline ? <WifiOff className="size-3.5 text-warning" /> : <LoaderCircle className="size-3.5 animate-spin" />}
+                    {offline ? "No internet. Uploads carry on by themselves when it's back. " : `Working on ${busy} video${busy === 1 ? "" : "s"}. `}
+                    <span className="text-faint">Keep this tab open; if it closes, they pick up where they stopped next time you open Footage.</span>
+                  </p>
+                )}
+                {waiting.length > 0 && (
+                  <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-line bg-surface px-3 py-2.5 text-xs text-muted" data-library-waiting>
+                    <span>
+                      {waiting.length} upload{waiting.length === 1 ? "" : "s"} stopped part way and will carry on from where {waiting.length === 1 ? "it" : "they"} stopped.
+                      {needFile > 0 && (
+                        <span className="text-faint">
+                          {" "}
+                          {needFile === waiting.length ? "Drop" : `For ${needFile}, drop`} the same file{needFile === 1 ? "" : "s"} (or the whole folder) here again; anything already uploaded is skipped.
+                        </span>
+                      )}
+                    </span>
+                    {canResume > 0 && (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={resuming}
+                        onClick={async () => {
+                          setResuming(true);
+                          await resumeAll().finally(() => setResuming(false));
+                        }}
+                        data-library-resume
+                      >
+                        {resuming ? <LoaderCircle className="size-3.5 animate-spin" /> : <Play className="size-3.5" />} Resume {canResume}
+                      </Button>
+                    )}
+                  </div>
+                )}
+                {unfinished.length > 0 && (
+                  <p className="mb-3 text-xs text-faint" data-library-unfinished>
+                    {unfinished.length} video{unfinished.length === 1 ? " was" : "s were"} added but never finished uploading from another computer or browser. Finish{" "}
+                    {unfinished.length === 1 ? "it" : "them"} there, or drop the same files here.
                   </p>
                 )}
                 {noPreview.length > 0 && (

@@ -159,7 +159,11 @@ export function Detail({ id, at, terms, onClose, readOnly = false }: { id: strin
                 />
               ) : (
                 <div className="grid aspect-video place-items-center text-xs text-faint">
-                  {item.errors?.upload ? `Upload failed: ${item.errors.upload}` : "Uploading…"}
+                  {item.errors?.upload
+                    ? `Upload failed: ${item.errors.upload}`
+                    : status.tone === "busy" || status.label !== "Not uploaded yet"
+                      ? `${status.label}${status.pct != null ? ` ${Math.round(status.pct)}%` : ""}`
+                      : "Not uploaded yet. Drop the same file on the Footage page to finish it."}
                 </div>
               )}
             </div>

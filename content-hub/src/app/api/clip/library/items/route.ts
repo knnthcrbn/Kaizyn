@@ -1,7 +1,7 @@
 import { footageAllows, footageClipper, forClipper, readFootage } from "@/lib/clipServer";
 import type { Footage } from "@/lib/footage/types";
 
-/** Full records for the given ids, as the clipping team sees them; `hidden` lists the ones outside their folders. */
+/** Full records for the given ids, as the clipping team sees them; `hidden` lists the ones outside their folders or not uploaded yet. */
 export async function POST(req: Request) {
   const clipper = await footageClipper(req);
   if (clipper instanceof Response) return clipper;
@@ -13,7 +13,8 @@ export async function POST(req: Request) {
     const batch = ids.slice(i, i + 24).filter((id) => typeof id === "string" && /^[\w-]{6,40}$/.test(id));
     const found = await Promise.all(batch.map((id) => readFootage(id).then((f) => [id, f] as const)));
     for (const [id, f] of found) {
-      if (f && footageAllows(clipper, f.folder)) items.push(forClipper(f));
+      // A video still uploading isn't there for them yet; it changes when it lands, so they'll ask again.
+      if (f && f.uploaded && footageAllows(clipper, f.folder)) items.push(forClipper(f));
       else hidden.push(id);
     }
   }

@@ -118,6 +118,15 @@ Offer it first for new landing pages, recoloured for the brand.
   `/clip/footage#k=` read-only through `/api/clip/library/*`
   (`clipServer.footageFor` checks the key and folder per request, GPS cut to
   the city); `setClipperMode(key)` points the library client there.
+  Uploads (5 Dec): every dropped video gets its record at once
+  (`uploaded: false`, `api.createMany`) and a note in IndexedDB
+  (`lib/footage/pending.ts`: file handle or dropped-folder handle, multipart
+  id, pieces landed); `lib/footage/transfer.ts` sends pieces (Blob client
+  multipart; locally `dev-upload` with `start`/`part`/`complete`), waits out
+  offline, cuts stalls, and resumes after a reload (`resumeUploads`, also run
+  from AppShell). Chrome needs a click to read a handle again (`resumeAll`,
+  the Resume button); without handles, dropping the same name+size finishes
+  the old record. Test with OPFS handles standing in for the pickers.
   If the stored hub is wiped, browsers that
   synced before put everything back (the hub's `rev` going backwards, or no
   stored file, is the signal).

@@ -6,6 +6,8 @@ import { useHub, useHydrated } from "@/lib/store";
 import { chatForQuickAsk, loadChats, sendMessage, useChats } from "@/lib/chats";
 import { pageName } from "@/lib/nav";
 import { startSync } from "@/lib/sync";
+import { allPending } from "@/lib/footage/pending";
+import { IN_CLAUDE } from "@/lib/platform";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import { ClaudePanel } from "./ClaudePanel";
@@ -42,6 +44,15 @@ export function AppShell({ children }: { children: ReactNode }) {
   // The shared hub syncs once this browser's copy has loaded.
   useEffect(() => {
     if (ready && !onLogin) return startSync();
+  }, [ready, onLogin]);
+
+  // Footage uploads a refresh stopped carry on whichever hub page opens next.
+  // The check is tiny; the video code only loads when something is owed.
+  useEffect(() => {
+    if (!ready || onLogin || IN_CLAUDE) return;
+    void allPending().then(async (owed) => {
+      if (owed.length) await (await import("@/lib/footage/library")).resumeUploads();
+    });
   }, [ready, onLogin]);
 
   // "Ask Claude" buttons anywhere in the hub queue a prompt; send it once chats are loaded.

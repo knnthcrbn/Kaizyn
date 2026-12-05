@@ -141,6 +141,36 @@ version). Videos uploaded before storyboards existed scrub through their
 shot thumbnails until **Make previews** (the banner on the Footage page)
 reads them once more. Code: `src/components/library/Scrub.tsx`.
 
+**Uploads survive a refresh or a lost connection** (5 Dec 2026; before this,
+videos still waiting their turn were lost on a refresh). The moment videos
+are dropped, every one is saved: a record in the library ("Not uploaded
+yet") and a note in this browser (IndexedDB `content-hub-uploads`) of the
+file and how far it got. Each file goes up in pieces (16 MB to Blob, three
+at a time, two files at once), and each piece is noted as it lands, so:
+
+- **Internet drops:** the upload waits ("Waiting for internet") and carries
+  on from the last piece when the connection comes back. Other failures are
+  retried with a pause; a stalled piece is cut after 90 seconds and sent again.
+- **Refresh, closed tab, restart:** in Chrome and Edge, the browser keeps a
+  handle to each file (or the dropped folder), and uploads pick up from the
+  last piece when the hub opens again (any page, not just Footage). Chrome
+  usually asks once: the **Resume** button on the Footage page, and "Allow
+  on every visit" there makes it automatic. Drop or pick whole folders where
+  you can: one permission covers everything in it.
+- **Safari and Firefox** don't keep file handles: drop the same files (or
+  folder) again and they finish into the records they already have. Videos
+  already uploaded are skipped, so dropping a whole folder again is safe.
+- **Another computer:** a video added elsewhere and never finished shows as
+  unfinished; dropping the same file here finishes it.
+- The tab warns before closing while anything is still uploading, and only
+  one tab works on a video at a time. Clippers never see a video until it
+  has finished uploading.
+
+Code: `src/lib/footage/transfer.ts` (pieces, retries, waits),
+`src/lib/footage/pending.ts` (the browser's notes), `library.ts`
+(`addIncoming`, `resumeUploads`, `resumeAll`), `src/components/library/drop.ts`
+(handles from a drop or the browser's own pickers).
+
 Videos live in a private Vercel Blob store (`content-hub-footage`) and only
 reach a browser through the signed-in hub (`/api/library/file`, with Range
 for scrubbing). Records are JSON per video in the same store, so the whole

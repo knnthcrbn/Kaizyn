@@ -39,6 +39,7 @@ export const api = {
     ),
   items: (ids: string[]) => send(route("/items"), "POST", { ids }).then((r) => json<{ items: Footage[]; hidden?: string[] }>(r)),
   create: (item: Footage) => send("/api/library/item", "POST", item).then((r) => json<{ item: Footage }>(r)),
+  createMany: (items: Footage[]) => send("/api/library/item", "POST", { items }).then((r) => json<{ items: Footage[] }>(r)),
   patch: (id: string, patch: FootagePatch) =>
     send("/api/library/item", "PATCH", { id, patch }).then((r) => json<{ item: Footage }>(r)),
   remove: (id: string) => fetch(`/api/library/item?id=${id}`, { method: "DELETE" }).then((r) => json<{ ok: true }>(r)),

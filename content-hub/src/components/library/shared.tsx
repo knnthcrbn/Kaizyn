@@ -62,7 +62,16 @@ export const formatDate = (t?: number) =>
 
 /** What a video is doing right now, in a few words, with a 0-100 progress. */
 export function statusOf(item: Footage, job?: Job): { label: string; pct?: number; tone: "busy" | "error" | "ready" | "idle" } {
+  if (job?.stage === "paused") {
+    const pct = job.upload != null && job.upload > 0 ? job.upload : undefined;
+    if (job.wait === "tab") return { label: "Uploading in another tab", tone: "busy" };
+    if (job.wait === "permission") return { label: "Paused · press Resume", pct, tone: "idle" };
+    if (job.wait === "stopped") return { label: "Upload stopped", pct, tone: "idle" };
+    return { label: "Drop the file again to finish", pct, tone: "idle" };
+  }
   if (job && job.stage !== "done" && job.stage !== "error") {
+    if (job.wait === "internet") return { label: "Waiting for internet", pct: job.upload, tone: "busy" };
+    if (job.wait === "retrying") return { label: "Retrying", pct: job.upload, tone: "busy" };
     if (job.stage === "queued") return { label: "Waiting", tone: "busy" };
     if (job.stage === "reading") return { label: "Reading file", tone: "busy" };
     if (job.model != null && job.model < 100) return { label: "Getting speech model", pct: job.model, tone: "busy" };
@@ -80,7 +89,7 @@ export function statusOf(item: Footage, job?: Job): { label: string; pct?: numbe
   const { transcript, visuals } = item.steps;
   if ((transcript === "done" || transcript === "skipped") && (visuals === "done" || visuals === "skipped"))
     return { label: "Searchable", tone: "ready" };
-  if (!item.uploaded) return { label: "Not uploaded", tone: "error" };
+  if (!item.uploaded) return { label: "Not uploaded yet", tone: "idle" };
   if (transcript === "running" || visuals === "running") return { label: "Processing elsewhere or stopped", tone: "idle" };
   return { label: "Not processed", tone: "idle" };
 }

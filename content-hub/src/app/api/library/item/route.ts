@@ -3,13 +3,25 @@ import { PATHS, type Footage, type FootagePatch } from "@/lib/footage/types";
 
 const validId = (id: unknown): id is string => typeof id === "string" && /^[\w-]{6,40}$/.test(id);
 
-/** Creates a record (a new video). */
+/**
+ * Creates a record (a new video), or many at once ({ items }): a drop of a
+ * few hundred videos is saved in a handful of calls, the moment it's dropped.
+ */
 export async function POST(req: Request) {
-  const item = (await req.json().catch(() => null)) as Footage | null;
-  if (!item || !validId(item.id)) return Response.json({ error: "Bad record" }, { status: 400 });
-  item.updatedAt = Date.now();
-  await writeJSON(PATHS.meta(item.id), item);
-  return Response.json({ item });
+  const body = (await req.json().catch(() => null)) as Footage | { items?: Footage[] } | null;
+  const many = body && "items" in body && Array.isArray(body.items) ? body.items : null;
+  const list = many ?? (body ? [body as Footage] : []);
+  if (!list.length || list.length > 200 || !list.every((i) => i && validId(i.id) && i.file?.path === PATHS.file(i.id, i.file.name)))
+    return Response.json({ error: "Bad record" }, { status: 400 });
+  const now = Date.now();
+  for (let i = 0; i < list.length; i += 10)
+    await Promise.all(
+      list.slice(i, i + 10).map((item) => {
+        item.updatedAt = now;
+        return writeJSON(PATHS.meta(item.id), item);
+      }),
+    );
+  return Response.json(many ? { items: list } : { item: list[0] });
 }
 
 /**

@@ -3,9 +3,11 @@
 import { create } from "zustand";
 import { createStore, get as idbGet, set as idbSet } from "idb-keyval";
 import { uid } from "../store";
-import { api, clipperMode, fileUrl, uploadVideo } from "./api";
+import { api, clipperMode, fileUrl } from "./api";
 import { audioWindows, frameInterval, probe, sampleFrames, sampleStoryboard, type Frame, type MediaSource, type StoryResult } from "./media";
 import { transcribe, onModelDownload } from "./whisper";
+import { allPending, dropPending, savePending, type Pending } from "./pending";
+import { FileGone, keepTrying, uploadResumable, type Wait } from "./transfer";
 import { PATHS, type Footage, type FootageLine, type FootagePatch, type FootageShot, type FootageThumbs } from "./types";
 
 // The shared footage library as this browser sees it, plus the videos this
@@ -14,13 +16,19 @@ import { PATHS, type Footage, type FootageLine, type FootagePatch, type FootageS
 // changed records are fetched.
 
 export interface Job {
-  stage: "queued" | "uploading" | "reading" | "working" | "done" | "error";
+  stage: "queued" | "uploading" | "reading" | "working" | "paused" | "done" | "error";
   upload?: number;
   visuals?: number;
   transcript?: number;
   /** Speech model download, first use only. */
   model?: number;
   note?: string;
+  /**
+   * What an upload is waiting for: the internet, another try, permission to
+   * read the file again (Resume), the file itself (drop it again), the person
+   * (stopped), or another tab that's already uploading it.
+   */
+  wait?: "internet" | "retrying" | "permission" | "file" | "stopped" | "tab";
 }
 
 interface LibraryState {
@@ -137,6 +145,8 @@ export async function updateFootage(id: string, patch: FootagePatch) {
 
 export async function deleteFootage(id: string) {
   controllers.get(id)?.abort();
+  owed.delete(id);
+  void dropPending(id);
   await api.remove(id);
   useLibrary.setState((s) => {
     const items = { ...s.items };
@@ -197,82 +207,475 @@ export async function deleteFolder(path: string) {
 
 // ---------------------------------------------------------------- adding & processing
 
-const controllers = new Map<string, AbortController>();
-const queue: (() => Promise<void>)[] = [];
-let running = 0;
-// Two at a time: enough to keep a fast connection busy without starving the decoder.
-const PARALLEL = 2;
+// ---------------------------------------------------------------- uploading and processing
+//
+// Every video dropped is saved at once: a record on the server for the whole
+// team, and an entry in this browser (pending.ts) holding a handle to the file
+// and the pieces already sent. Uploads then run two at a time, in pieces
+// (transfer.ts), and processing (transcribe, describe) two at a time beside
+// them. A refresh, a crash or a lost connection only pauses them: on the next
+// visit they carry on from the last piece, by themselves where the browser
+// still has permission to read the file, or after one "Resume" click.
 
-function pump() {
-  while (running < PARALLEL && queue.length) {
-    const job = queue.shift()!;
-    running++;
-    job().finally(() => {
-      running--;
-      pump();
-    });
+/** One lane of work: runs `limit` jobs at a time, in order. */
+function lane(limit: number) {
+  const q: (() => Promise<void>)[] = [];
+  let running = 0;
+  const pump = () => {
+    while (running < limit && q.length) {
+      const job = q.shift()!;
+      running++;
+      job()
+        .catch(() => {})
+        .finally(() => {
+          running--;
+          pump();
+        });
+    }
+  };
+  return (job: () => Promise<void>) => {
+    q.push(job);
+    pump();
+  };
+}
+// Two at a time each: enough to keep a fast connection busy without starving the decoder.
+const uploadLane = lane(2);
+const processLane = lane(2);
+
+// One stop switch per video, shared by its upload and its processing.
+const controllers = new Map<string, AbortController>();
+const runs = new Map<string, number>();
+function begin(id: string) {
+  let ac = controllers.get(id);
+  if (!ac || ac.signal.aborted) controllers.set(id, (ac = new AbortController()));
+  runs.set(id, (runs.get(id) ?? 0) + 1);
+  return ac;
+}
+function end(id: string) {
+  const n = (runs.get(id) ?? 1) - 1;
+  if (n > 0) runs.set(id, n);
+  else {
+    runs.delete(id);
+    controllers.delete(id);
   }
 }
+
+/** Only one tab works on a video at a time; another open tab leaves it alone. */
+async function oneTab(name: string, run: () => Promise<void>) {
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  if (!locks) return run().then(() => true);
+  return locks.request(name, { ifAvailable: true }, async (lock) => (lock ? run().then(() => true) : false));
+}
+
+/** What this browser owes each video: its saved entry and, once it can be read, the file. */
+interface Owed {
+  p: Pending;
+  file?: File;
+  /** Kept in IndexedDB (dropped videos), or only for this visit (Studio's exports). */
+  keep: boolean;
+}
+const owed = new Map<string, Owed>();
+const upQueued = new Set<string>();
+const upActive = new Set<string>();
+const prQueued = new Set<string>();
+const prActive = new Set<string>();
+
+const keepSaved = (o: Owed) => o.keep && void savePending(o.p);
 
 const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv|avi|3gp)$/i;
 export const isVideoFile = (f: File) => f.type.startsWith("video/") || VIDEO_EXT.test(f.name);
+const TYPES: Record<string, string> = { mov: "video/quicktime", webm: "video/webm", mkv: "video/x-matroska", avi: "video/x-msvideo", "3gp": "video/3gpp" };
+const typeOf = (f: File) => (f.type.startsWith("video/") ? f.type : TYPES[f.name.split(".").pop()?.toLowerCase() ?? ""] ?? "video/mp4");
+
+/** The library record for a dropped file, before anything has uploaded. */
+function itemOf(p: Pending): Footage {
+  return {
+    id: p.id,
+    name: p.name.replace(/\.[^.]+$/, ""),
+    folder: p.folder,
+    file: { path: p.path, name: p.name, size: p.size, type: p.type },
+    createdAt: p.addedAt,
+    updatedAt: p.addedAt,
+    tags: [],
+    uploaded: false,
+    steps: p.analyse ? { transcript: "pending", visuals: "pending" } : { transcript: "skipped", visuals: "skipped" },
+    ...(p.lastModified ? { recordedAt: p.lastModified } : {}),
+  };
+}
+
+/** A video handed to the library, with where it came from on disk when the browser says. */
+export interface Incoming {
+  file: File;
+  folder: string;
+  handle?: FileSystemFileHandle;
+  root?: FileSystemDirectoryHandle;
+  rel?: string;
+}
+
+export interface Added {
+  ids: string[];
+  /** New videos. */
+  added: number;
+  /** Files that finished an upload that had stopped. */
+  resumed: number;
+  /** Files already in the library, left alone. */
+  skipped: number;
+}
 
 /**
- * Adds videos to the library: each uploads and gets processed in this browser
- * at the same time. Returns their ids. `process: false` skips transcribing
- * and describing them: Studio's exports of an edit (five versions of one
- * video differ only in a line of text) don't need it, and the footage they
- * were cut from already has it.
+ * Adds videos to the library. Each is saved straight away (a record for the
+ * team, an entry in this browser), then uploads and gets processed here.
+ * `process: false` skips transcribing and describing (Studio's exports: five
+ * versions of one video differ only in a line of text). `keep: false` keeps
+ * nothing in this browser (a file made in memory can't be read again after a
+ * reload anyway). `skipExisting`: a file already in the library (same name
+ * and size) is left alone, and one that stopped part way finishes into its
+ * old record, so dropping a folder again only sends what's missing.
  */
-export async function addVideos(files: File[], folder: string, opts: { process?: boolean } = {}) {
+export async function addIncoming(list: Incoming[], opts: { process?: boolean; keep?: boolean; skipExisting?: boolean } = {}): Promise<Added> {
   const analyse = opts.process ?? true;
-  const ids: string[] = [];
-  for (const file of files.filter(isVideoFile)) {
+  const keep = opts.keep ?? true;
+  const out: Added = { ids: [], added: 0, resumed: 0, skipped: 0 };
+  const byKey = new Map<string, Footage[]>();
+  if (opts.skipExisting)
+    for (const it of Object.values(useLibrary.getState().items)) {
+      const k = `${it.file.name}|${it.file.size}`;
+      byKey.set(k, [...(byKey.get(k) ?? []), it]);
+    }
+
+  const fresh: Owed[] = [];
+  for (const x of list.filter((v) => isVideoFile(v.file))) {
+    const same = byKey.get(`${x.file.name}|${x.file.size}`) ?? [];
+    if (same.some((i) => i.uploaded)) {
+      out.skipped++;
+      continue;
+    }
+    // A record still waiting for this file (stopped part way, here or on another computer).
+    const waiting = same.find((i) => !owed.get(i.id)?.file);
+    if (waiting) {
+      byKey.set(`${x.file.name}|${x.file.size}`, same.filter((i) => i !== waiting));
+      const prev = owed.get(waiting.id)?.p;
+      const p: Pending = prev ?? {
+        id: waiting.id,
+        path: waiting.file.path,
+        name: waiting.file.name,
+        size: waiting.file.size,
+        lastModified: x.file.lastModified,
+        type: waiting.file.type,
+        folder: waiting.folder,
+        created: true,
+        uploaded: false,
+        analyse: analyse && [waiting.steps.visuals, waiting.steps.transcript].some((s) => s === "pending" || s === "running"),
+        addedAt: waiting.createdAt,
+      };
+      // Pieces sent from a different copy of the file can't be joined to this one.
+      if (p.mpu && p.lastModified !== x.file.lastModified) p.mpu = undefined;
+      p.lastModified = x.file.lastModified;
+      if (x.handle) Object.assign(p, { handle: x.handle, root: x.root, rel: x.rel });
+      const o: Owed = { p, file: x.file, keep };
+      keepSaved(o);
+      start(o);
+      out.ids.push(p.id);
+      out.resumed++;
+      continue;
+    }
     const id = uid();
-    ids.push(id);
-    const now = Date.now();
-    const item: Footage = {
+    const p: Pending = {
       id,
-      name: file.name.replace(/\.[^.]+$/, ""),
-      folder,
-      file: { path: PATHS.file(id, file.name), name: file.name, size: file.size, type: file.type || "video/mp4" },
-      createdAt: now,
-      updatedAt: now,
-      tags: [],
+      path: PATHS.file(id, x.file.name),
+      name: x.file.name,
+      size: x.file.size,
+      lastModified: x.file.lastModified,
+      type: typeOf(x.file),
+      folder: x.folder,
+      ...(x.handle ? { handle: x.handle, root: x.root, rel: x.rel } : {}),
+      created: false,
       uploaded: false,
-      steps: analyse ? { transcript: "pending", visuals: "pending" } : { transcript: "skipped", visuals: "skipped" },
-      ...(file.lastModified ? { recordedAt: file.lastModified } : {}),
+      analyse,
+      addedAt: Date.now(),
     };
-    setItem(item);
-    setJob(id, { stage: "queued" });
-    queue.push(async () => {
-      const ac = new AbortController();
-      controllers.set(id, ac);
-      try {
-        await api.create(item);
-        setJob(id, { stage: "uploading", upload: 0 });
-        const upload = uploadVideo(file, item.file.path, useLibrary.getState().storage, (pct) => setJob(id, { upload: pct }), ac.signal)
-          .then(() => updateFootage(id, { uploaded: true, errors: { upload: null } }))
-          .catch(async (e) => {
-            if ((e as Error).name !== "AbortError") await updateFootage(id, { errors: { upload: (e as Error).message } }).catch(() => {});
-            throw e;
-          });
-        // Processing reads the local file, so it doesn't wait for the upload.
-        const work = analyse ? processVideo(id, file, ac.signal) : Promise.resolve();
-        await Promise.allSettled([upload, work]);
-        const it = useLibrary.getState().items[id];
-        setJob(id, { stage: it?.errors?.upload || it?.errors?.visuals || it?.errors?.transcript ? "error" : "done" });
-      } catch (e) {
-        setJob(id, { stage: "error", note: (e as Error).message });
-      } finally {
-        controllers.delete(id);
-        setTimeout(() => useLibrary.getState().jobs[id]?.stage === "done" && clearJob(id), 4000);
-      }
-    });
+    fresh.push({ p, file: x.file, keep });
+    out.ids.push(id);
+    out.added++;
   }
-  pump();
+
+  // Saved before anything uploads: on screen, in this browser, then on the server.
+  for (const o of fresh) {
+    setItem(itemOf(o.p));
+    setJob(o.p.id, { stage: "queued" });
+  }
+  if (keep) await Promise.all(fresh.map((o) => savePending(o.p)));
+  for (let i = 0; i < fresh.length; i += 100) {
+    const batch = fresh.slice(i, i + 100);
+    try {
+      await api.createMany(batch.map((o) => itemOf(o.p)));
+      for (const o of batch) {
+        o.p.created = true;
+        keepSaved(o);
+      }
+    } catch {
+      // Offline: each upload makes its record first, once it can.
+    }
+  }
+  saveCache();
+  for (const o of fresh) start(o);
+  return out;
+}
+
+/** Studio's way in: files made in the browser, uploaded for this visit. Returns their ids. */
+export async function addVideos(files: File[], folder: string, opts: { process?: boolean } = {}) {
+  const { ids } = await addIncoming(
+    files.map((file) => ({ file, folder })),
+    { process: opts.process, keep: false },
+  );
   return ids;
 }
+
+/** How much of a file had landed before its upload stopped, from the pieces it remembers. */
+const sentPct = (p: Pending) => (p.mpu && p.size ? Math.min(99, ((p.mpu.parts.length * p.mpu.partSize) / p.size) * 100) : undefined);
+
+/** Puts a video's work in line: its upload, its processing, or a pause until the file can be read. */
+function start(o: Owed) {
+  owed.set(o.p.id, o);
+  if (!o.p.uploaded) {
+    if (o.file) queueUpload(o.p.id);
+    else setJob(o.p.id, { stage: "paused", wait: o.p.handle || o.p.root ? "permission" : "file", upload: sentPct(o.p) });
+  }
+  if (o.p.analyse) {
+    // From the file on disk when it's here; read back from storage once it's there.
+    if (o.file) queueProcess(o.p.id, o.file);
+    else if (o.p.uploaded) queueProcess(o.p.id, fileUrl(o.p.path));
+  }
+  if (o.p.uploaded && !o.p.analyse) settle(o.p.id);
+}
+
+function queueUpload(id: string) {
+  if (upQueued.has(id) || upActive.has(id)) return;
+  upQueued.add(id);
+  if (!prActive.has(id)) setJob(id, { stage: "queued", wait: undefined, note: undefined });
+  uploadLane(async () => {
+    upQueued.delete(id);
+    const o = owed.get(id);
+    if (!o?.file || o.p.uploaded) return settle(id);
+    const file = o.file;
+    const ran = await oneTab(`footage-upload-${id}`, async () => {
+      upActive.add(id);
+      const ac = begin(id);
+      const onWait = (w: Wait) => setJob(id, { wait: w ?? undefined });
+      try {
+        if (!o.p.created) {
+          await keepTrying(() => api.create(itemOf(o.p)), ac.signal, onWait);
+          o.p.created = true;
+          keepSaved(o);
+        }
+        setJob(id, { upload: sentPct(o.p) ?? 0, ...(prActive.has(id) ? {} : { stage: "uploading" }) });
+        await uploadResumable(o.p, file, {
+          storage: useLibrary.getState().storage,
+          signal: ac.signal,
+          onProgress: (pct) => setJob(id, { upload: pct }),
+          onWait,
+          save: () => keepSaved(o),
+        });
+        await keepTrying(() => updateFootage(id, { uploaded: true, errors: { upload: null } }), ac.signal, onWait);
+        o.p.uploaded = true;
+        o.p.mpu = undefined;
+        keepSaved(o);
+        setJob(id, { upload: 100, wait: undefined });
+      } catch (e) {
+        if ((e as Error).name === "AbortError") setJob(id, { stage: "paused", wait: "stopped" });
+        else if (e instanceof FileGone) {
+          o.file = undefined;
+          setJob(id, { stage: "paused", wait: "file" });
+        } else {
+          const msg = (e as Error).message;
+          await updateFootage(id, { errors: { upload: msg } }).catch(() => {});
+          setJob(id, { stage: "error", note: msg, wait: undefined });
+        }
+      } finally {
+        upActive.delete(id);
+        end(id);
+      }
+    });
+    if (!ran) setJob(id, { stage: "paused", wait: "tab" });
+    settle(id);
+  });
+}
+
+function queueProcess(id: string, src: MediaSource, visualsOnly = false) {
+  if (prQueued.has(id) || prActive.has(id)) return;
+  prQueued.add(id);
+  if (!upActive.has(id)) setJob(id, { stage: "queued" });
+  processLane(async () => {
+    prQueued.delete(id);
+    await oneTab(`footage-process-${id}`, async () => {
+      prActive.add(id);
+      const ac = begin(id);
+      try {
+        await processVideo(id, src, ac.signal, visualsOnly);
+      } catch {
+        // The record carries the error ("Needs a retry").
+      } finally {
+        prActive.delete(id);
+        end(id);
+        // Done, failed or stopped: never started again by itself (a reload
+        // kills the page before this runs, which is what leaves it owed).
+        const o = owed.get(id);
+        if (o) {
+          o.p.analyse = false;
+          keepSaved(o);
+        }
+      }
+    });
+    settle(id);
+  });
+}
+
+/** After a video's upload or processing ends: what it shows now, and whether it's still owed. */
+function settle(id: string) {
+  if (prQueued.has(id) || prActive.has(id)) return;
+  if (upQueued.has(id) || upActive.has(id)) {
+    setJob(id, { stage: upActive.has(id) ? "uploading" : "queued" });
+    return;
+  }
+  const o = owed.get(id);
+  // Not uploaded: the upload's own outcome (paused or failed) stays on screen.
+  if (o && !o.p.uploaded) return;
+  if (o && !o.p.analyse) {
+    owed.delete(id);
+    if (o.keep) void dropPending(id);
+  }
+  const it = useLibrary.getState().items[id];
+  const bad = it?.errors?.upload || it?.errors?.visuals || it?.errors?.transcript;
+  setJob(id, { stage: bad ? "error" : "done", wait: undefined });
+  if (!bad) setTimeout(() => useLibrary.getState().jobs[id]?.stage === "done" && clearJob(id), 4000);
+}
+
+// ---------------------------------------------------------------- after a reload
+
+const asked = (h: FileSystemHandle) =>
+  h as unknown as {
+    queryPermission?: (o: { mode: "read" }) => Promise<PermissionState>;
+    requestPermission?: (o: { mode: "read" }) => Promise<PermissionState>;
+  };
+
+/** Whether this page may read the handle, asking the person only when `ask` (it needs their click). */
+async function mayRead(h: FileSystemHandle, ask: boolean): Promise<"yes" | "no" | "later"> {
+  const x = asked(h);
+  try {
+    if (!x.queryPermission || (await x.queryPermission({ mode: "read" })) === "granted") return "yes";
+    if (!ask || !x.requestPermission) return "later";
+    return (await x.requestPermission({ mode: "read" })) === "granted" ? "yes" : "no";
+  } catch {
+    // Asked without a click (or the click was used up by an earlier question): ask again later.
+    return "later";
+  }
+}
+
+async function fileAt(root: FileSystemDirectoryHandle, rel: string) {
+  const parts = rel.split("/").filter(Boolean);
+  let dir = root;
+  for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part);
+  return dir.getFileHandle(parts[parts.length - 1]);
+}
+
+/** The file again, if it's still where it was, the same size, and this page may read it. */
+async function reopen(p: Pending, ask: boolean): Promise<{ file?: File; wait?: "permission" | "file" }> {
+  const same = (f: File) => f.size === p.size;
+  let blocked = false;
+  // The folder first: one yes covers every file in it.
+  if (p.root && p.rel) {
+    const may = await mayRead(p.root, ask);
+    if (may === "yes") {
+      const f = await fileAt(p.root, p.rel)
+        .then(async (h) => ({ h, f: await h.getFile() }))
+        .catch(() => null);
+      if (f && same(f.f)) {
+        p.handle = f.h;
+        return { file: f.f };
+      }
+    } else if (may === "later") blocked = true;
+  }
+  if (p.handle) {
+    const may = await mayRead(p.handle, ask);
+    if (may === "yes") {
+      const f = await p.handle.getFile().catch(() => null);
+      if (f && same(f)) return { file: f };
+    } else if (may === "later") blocked = true;
+  }
+  return { wait: blocked ? "permission" : "file" };
+}
+
+let resuming: Promise<void> | null = null;
+
+/**
+ * Picks up what this browser still owes the library after a reload: uploads
+ * carry on from their last piece wherever the file can still be read without
+ * asking; the rest wait for Resume (or for the files to be dropped again).
+ */
+export function resumeUploads() {
+  if (clipperMode()) return Promise.resolve();
+  resuming ??= (async () => {
+    await loadLibrary();
+    const items = useLibrary.getState().items;
+    for (const p of await allPending()) {
+      if (owed.has(p.id)) continue;
+      const it = items[p.id];
+      // Deleted meanwhile.
+      if (p.created && !it) {
+        void dropPending(p.id);
+        continue;
+      }
+      if (it?.uploaded) p.uploaded = true;
+      if (it && !(it.steps.visuals === "pending" || it.steps.visuals === "running" || it.steps.transcript === "pending" || it.steps.transcript === "running"))
+        p.analyse = false;
+      if (p.uploaded && !p.analyse) {
+        void dropPending(p.id);
+        continue;
+      }
+      // Dropped while offline: on screen here until its record is made.
+      if (!it) setItem(itemOf(p));
+      const { file, wait } = await reopen(p, false);
+      start({ p, file, keep: true });
+      if (!file && !p.uploaded) setJob(p.id, { stage: "paused", wait });
+    }
+  })();
+  return resuming;
+}
+
+/** Videos waiting on the person: for permission to read the file again, or a failed upload to retry. */
+export const waitingHere = (jobs: Record<string, Job>) =>
+  [...owed.values()].filter((o) => !o.p.uploaded && (jobs[o.p.id]?.stage === "paused" || jobs[o.p.id]?.stage === "error") && jobs[o.p.id]?.wait !== "tab");
+
+/**
+ * Resume, after a click: asks once for permission to read the files again
+ * (Chrome: "Allow on every visit" makes it automatic from then on), then
+ * carries on with every upload that stopped or failed.
+ */
+export async function resumeAll() {
+  const jobs = useLibrary.getState().jobs;
+  for (const o of waitingHere(jobs)) {
+    if (!o.file) {
+      const { file, wait } = await reopen(o.p, true);
+      if (!file) {
+        setJob(o.p.id, { stage: "paused", wait });
+        continue;
+      }
+      o.file = file;
+      keepSaved(o);
+    }
+    await updateFootage(o.p.id, { errors: { upload: null } }).catch(() => {});
+    start(o);
+  }
+}
+
+// Leaving mid-upload loses nothing now, but it does stop the uploads until the next visit.
+if (typeof window !== "undefined")
+  window.addEventListener("beforeunload", (e) => {
+    if (upQueued.size || upActive.size || prQueued.size || prActive.size) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
 
 /**
  * Runs (or re-runs) processing on a stored video, reading it from storage.
@@ -282,22 +685,7 @@ export async function addVideos(files: File[], folder: string, opts: { process?:
 export function reprocess(id: string, opts: { visualsOnly?: boolean } = {}) {
   const item = useLibrary.getState().items[id];
   if (!item || controllers.has(id)) return;
-  setJob(id, { stage: "queued" });
-  queue.push(async () => {
-    const ac = new AbortController();
-    controllers.set(id, ac);
-    try {
-      await processVideo(id, fileUrl(item.file.path), ac.signal, opts.visualsOnly);
-      const it = useLibrary.getState().items[id];
-      setJob(id, { stage: it?.errors?.visuals || it?.errors?.transcript ? "error" : "done" });
-    } catch (e) {
-      setJob(id, { stage: "error", note: (e as Error).message });
-    } finally {
-      controllers.delete(id);
-      setTimeout(() => useLibrary.getState().jobs[id]?.stage === "done" && clearJob(id), 4000);
-    }
-  });
-  pump();
+  queueProcess(id, fileUrl(item.file.path), opts.visualsOnly);
 }
 
 /** Saves a storyboard; a failed save only costs the hover preview, never the labels. */
@@ -324,9 +712,8 @@ export function makeStoryboards(ids: string[]) {
     const item = useLibrary.getState().items[id];
     if (!item || !needsStory(item) || controllers.has(id)) continue;
     setJob(id, { stage: "queued" });
-    queue.push(async () => {
-      const ac = new AbortController();
-      controllers.set(id, ac);
+    processLane(async () => {
+      const ac = begin(id);
       try {
         setJob(id, { stage: "reading", note: "Making the hover preview" });
         const src = fileUrl(item.file.path);
@@ -338,12 +725,11 @@ export function makeStoryboards(ids: string[]) {
       } catch (e) {
         setJob(id, { stage: "error", note: (e as Error).message });
       } finally {
-        controllers.delete(id);
+        end(id);
         setTimeout(() => useLibrary.getState().jobs[id]?.stage === "done" && clearJob(id), 4000);
       }
     });
   }
-  pump();
 }
 
 export const stopProcessing = (id: string) => controllers.get(id)?.abort();
