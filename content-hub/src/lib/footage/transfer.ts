@@ -302,9 +302,19 @@ export interface UploadHooks {
   onWait: (w: Wait) => void;
   /** Called whenever there's progress worth keeping (a piece landed). */
   save: (p: Pending) => void;
+  /**
+   * How many pieces of this file may be in flight right now (default 3). Asked
+   * before every piece, so a file uploading alone can use the connections a
+   * second file would have had.
+   */
+  streams?: () => number;
+  /** Bytes as they leave, for the page's speed and time-left. */
+  onBytes?: (n: number) => void;
 }
 
 const AT_ONCE = 3;
+/** The most pieces one file ever sends at once. */
+const MOST_AT_ONCE = 6;
 
 /**
  * Uploads `file` for the pending entry `p`, carrying on from the pieces it
@@ -344,6 +354,8 @@ async function upload(p: Pending, file: File, be: Backend, h: UploadHooks) {
   const todo = Array.from({ length: count }, (_, i) => i + 1).filter((n) => !sent.has(n));
   let done = mpu.parts.reduce((a, x) => a + (x.partNumber <= count ? bytesOf(x.partNumber) : 0), 0);
   const inFlight = new Map<number, number>();
+  const allowed = () => Math.max(1, Math.min(MOST_AT_ONCE, h.streams?.() ?? AT_ONCE));
+  let busy = 0;
   const report = () => {
     let moving = 0;
     for (const v of inFlight.values()) moving += v;
@@ -357,31 +369,48 @@ async function upload(p: Pending, file: File, be: Backend, h: UploadHooks) {
   const worker = async () => {
     while (next < todo.length && !halted) {
       if (signal.aborted) throw abortError();
-      const n = todo[next++];
-      const start = (n - 1) * mpu.partSize;
-      const body = await readPiece(file, start, Math.min(size, start + mpu.partSize));
-      const part = await persist(
-        () => {
-          inFlight.set(n, 0);
-          return guarded(signal, (s, alive) =>
-            be.part(p, n, body, s, (loaded) => {
-              alive();
-              inFlight.set(n, Math.min(loaded, body.byteLength));
-              report();
-            }),
-          );
-        },
-        p.path,
-        signal,
-        h.onWait,
-      ).finally(() => inFlight.delete(n));
-      mpu.parts.push(part);
-      done += body.byteLength;
-      report();
-      h.save(p);
+      // More workers than pieces allowed right now: the extra ones wait their turn.
+      if (busy >= allowed()) {
+        await sleep(400, signal);
+        continue;
+      }
+      busy++;
+      try {
+        const n = todo[next++];
+        const start = (n - 1) * mpu.partSize;
+        const body = await readPiece(file, start, Math.min(size, start + mpu.partSize));
+        // The most of this piece ever sent: a piece sent again after a failure isn't counted as speed twice.
+        let counted = 0;
+        const part = await persist(
+          () => {
+            inFlight.set(n, 0);
+            return guarded(signal, (s, alive) =>
+              be.part(p, n, body, s, (loaded) => {
+                alive();
+                const now = Math.min(loaded, body.byteLength);
+                if (now > counted) {
+                  h.onBytes?.(now - counted);
+                  counted = now;
+                }
+                inFlight.set(n, now);
+                report();
+              }),
+            );
+          },
+          p.path,
+          signal,
+          h.onWait,
+        ).finally(() => inFlight.delete(n));
+        mpu.parts.push(part);
+        done += body.byteLength;
+        report();
+        h.save(p);
+      } finally {
+        busy--;
+      }
     }
   };
-  const runners = Array.from({ length: Math.min(AT_ONCE, todo.length) }, () =>
+  const runners = Array.from({ length: Math.min(MOST_AT_ONCE, todo.length) }, () =>
     worker().catch((e) => {
       halted = true;
       throw e;

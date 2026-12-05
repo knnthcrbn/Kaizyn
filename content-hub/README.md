@@ -118,7 +118,7 @@ file uploads (keep the tab open until it says Searchable):
 
 - **Said:** Whisper (Transformers.js, loaded from its CDN on first use, the
   ~80 MB model then cached) transcribes it with timestamps. Free, private.
-- **Shown:** a frame every 1-5 seconds goes to Claude Haiku 5.5, which groups
+- **Shown:** a frame every 1-5 seconds (on the nearest key frame) goes to Claude Haiku 5.5, which groups
   them into shots and describes each (people, objects, cars and models, the
   setting, on-screen text) with search tags. Roughly 15-25¢ per hour of footage.
 - **Where and when:** read from the file's own GPS and date tags (iPhone and
@@ -181,6 +181,41 @@ Code: `src/lib/footage/transfer.ts` (pieces, retries, waits),
 `src/lib/footage/pending.ts` (the browser's notes), `library.ts`
 (`addIncoming`, `resumeUploads`, `resumeAll`), `src/components/library/drop.ts`
 (handles from a drop or the browser's own pickers).
+
+**Big batches** (5 Dec 2026, after a 233 GB card of 4K camera files, 75
+clips at about 58 Mbit/s, met a 68 Mbit/s home upload: roughly 8 hours however
+the software behaves). What the page does about it:
+
+- **Smallest first.** Uploads and reading both take the smallest waiting
+  video next, so most of a card is in the library early instead of behind a
+  40 GB file that happened to be dropped first. **Upload this next** (the ⋯ on
+  a waiting card) moves one to the front.
+- **The batch as a whole** sits above the grid while anything is going up:
+  videos done, GB sent of the total, the measured speed and the time left
+  (`UploadPanel.tsx`, fed once a second by `tick()` in `library.ts`), and the
+  tab's title carries the percentage. **Tell me when it's done** asks for one
+  notification. The screen is kept awake (Screen Wake Lock) while there's
+  work, as far as the browser allows: only while the tab is showing.
+- **Six connections in all:** three pieces each for two files, all six for a
+  file uploading alone (`streams` in `transfer.ts`).
+- **A still and the length at once:** each dropped video gets one key frame
+  read for its card (`quickLook` in `media.ts`), so C0051 and C0052 can be
+  told apart before their turn.
+- **Cards say what they're waiting for:** "Waiting to upload", "Uploading",
+  "Reading · upload in line", "Uploaded · waiting to be read", "Making it
+  searchable".
+- **The same file twice is skipped**, also when the first copy is still going
+  up from this tab or both are in one drop (before, that made two videos).
+- **Reading is faster:** frames are sampled on key frames where one is close
+  (decoding one frame instead of every frame since the last key frame: about
+  2x on 4K camera files, and far less of the file read when re-processing
+  from storage), and three groups of frames are with Claude at once instead
+  of one. After a reload, a step that had finished isn't done again and a
+  transcript carries on after the last stretch it saved.
+- **Changes to one record are sent in line** (`updateFootage`). The server
+  merges by read-then-write, so two changes at once (an upload finishing
+  while a transcript window saves) could undo each other and leave an
+  uploaded video marked "Not uploaded yet".
 
 **Storage is Cloudflare R2** (bucket `content-hub-footage`, since 5 Dec 2026):
 videos, their records (JSON per video), storyboards, Studio's fonts and

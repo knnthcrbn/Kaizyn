@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { createStore, get as idbGet, set as idbSet } from "idb-keyval";
 import { uid } from "../store";
 import { api, clipperMode, fileUrl } from "./api";
-import { audioWindows, frameInterval, probe, sampleFrames, sampleStoryboard, type Frame, type MediaSource, type StoryResult } from "./media";
+import { audioWindows, frameInterval, probe, quickLook, sampleFrames, sampleStoryboard, type Frame, type MediaSource, type StoryResult } from "./media";
 import { transcribe, onModelDownload } from "./whisper";
 import { allPending, dropPending, savePending, type Pending } from "./pending";
 import { FileGone, keepTrying, uploadResumable, type Wait } from "./transfer";
@@ -23,12 +23,32 @@ export interface Job {
   /** Speech model download, first use only. */
   model?: number;
   note?: string;
+  /** Its file is going up right now (not just in line), whatever else is happening to it. */
+  sending?: boolean;
+  /** Moved to the front of the line by the person ("Upload this next"). */
+  next?: boolean;
   /**
    * What an upload is waiting for: the internet, another try, permission to
    * read the file again (Resume), the file itself (drop it again), the person
    * (stopped), or another tab that's already uploading it.
    */
   wait?: "internet" | "retrying" | "permission" | "file" | "stopped" | "tab";
+}
+
+/** This browser's uploads as one batch: how much is left, how fast it's going. */
+export interface Transfer {
+  /** Videos in the batch, and how many of them are still to finish uploading. */
+  files: number;
+  filesLeft: number;
+  /** Bytes in the batch, and bytes still to send. */
+  total: number;
+  left: number;
+  /** Bytes a second, smoothed over the last half minute or so; 0 until measured. */
+  speed: number;
+  /** Videos still to be read (transcribed and described) after or beside their upload. */
+  reading: number;
+  /** The screen is being kept awake so the computer doesn't sleep mid-batch. */
+  awake: boolean;
 }
 
 interface LibraryState {
@@ -39,6 +59,7 @@ interface LibraryState {
   items: Record<string, Footage>;
   folders: string[];
   jobs: Record<string, Job>;
+  transfer?: Transfer;
 }
 
 export const useLibrary = create<LibraryState>(() => ({
@@ -140,6 +161,14 @@ export function loadLibrary(force = false) {
 
 // ---------------------------------------------------------------- edits
 
+// Changes to one record go to the server one after another. The server merges
+// a change by reading the record, then writing it back, so two changes sent
+// at once (an upload finishing while a transcript window saves) could each
+// read the old copy and the second write would undo the first: a video fully
+// uploaded could go back to "Not uploaded yet". In line, each change builds
+// on the one before.
+const patchLine = new Map<string, Promise<unknown>>();
+
 export async function updateFootage(id: string, patch: FootagePatch) {
   const current = useLibrary.getState().items[id];
   if (current) {
@@ -147,8 +176,16 @@ export async function updateFootage(id: string, patch: FootagePatch) {
     void _e;
     setItem({ ...current, ...rest, steps: { ...current.steps, ...patch.steps } });
   }
-  const { item } = await api.patch(id, patch);
-  setItem(item);
+  const turn = (patchLine.get(id) ?? Promise.resolve()).then(
+    () => api.patch(id, patch),
+    () => api.patch(id, patch),
+  );
+  const tail = turn.catch(() => {});
+  patchLine.set(id, tail);
+  void tail.then(() => patchLine.get(id) === tail && patchLine.delete(id));
+  const { item } = await turn;
+  // Gone meanwhile (deleted while this was on its way): don't put it back.
+  if (useLibrary.getState().items[id]) setItem(item);
   saveCache();
   return item;
 }
@@ -257,13 +294,31 @@ export async function deleteFolder(path: string) {
 // visit they carry on from the last piece, by themselves where the browser
 // still has permission to read the file, or after one "Resume" click.
 
-/** One lane of work: runs `limit` jobs at a time, in order. */
+/**
+ * One lane of work: runs `limit` jobs at a time, the lightest waiting job
+ * first (in the order they came where weights tie). Smallest first matters
+ * for uploads: a card of camera files is mostly short clips and a few huge
+ * ones, and the total time is set by the connection either way, so sending
+ * the short ones first puts most of the videos in the library within the
+ * first stretch instead of behind a 40 GB file that happened to come first.
+ */
 function lane(limit: number) {
-  const q: (() => Promise<void>)[] = [];
+  const q: { job: () => Promise<void>; weight: () => number }[] = [];
   let running = 0;
+  let asked = false;
   const pump = () => {
+    asked = false;
     while (running < limit && q.length) {
-      const job = q.shift()!;
+      let best = 0;
+      let least = q[0].weight();
+      for (let i = 1; i < q.length; i++) {
+        const w = q[i].weight();
+        if (w < least) {
+          best = i;
+          least = w;
+        }
+      }
+      const { job } = q.splice(best, 1)[0];
       running++;
       job()
         .catch(() => {})
@@ -273,14 +328,20 @@ function lane(limit: number) {
         });
     }
   };
-  return (job: () => Promise<void>) => {
-    q.push(job);
-    pump();
+  return (job: () => Promise<void>, weight: () => number = () => 0) => {
+    q.push({ job, weight });
+    // After the current turn, so a whole drop is in line before the first is picked.
+    if (!asked) {
+      asked = true;
+      queueMicrotask(pump);
+    }
   };
 }
 // Two at a time each: enough to keep a fast connection busy without starving the decoder.
 const uploadLane = lane(2);
 const processLane = lane(2);
+// A first still and the length for each card, as soon as it's dropped.
+const lookLane = lane(2);
 
 // One stop switch per video, shared by its upload and its processing.
 const controllers = new Map<string, AbortController>();
@@ -321,6 +382,143 @@ const prQueued = new Set<string>();
 const prActive = new Set<string>();
 
 const keepSaved = (o: Owed) => o.keep && void savePending(o.p);
+
+// ---------------------------------------------------------------- the batch as a whole
+//
+// What the page shows above the grid while videos go up: how much is left,
+// how fast it's going and roughly how long that leaves. A batch is every
+// upload this tab has taken on since it was last idle.
+
+const batch = new Map<string, number>();
+let sentBytes = 0;
+let ticker: ReturnType<typeof setInterval> | undefined;
+let lastTick = 0;
+let lastSent = 0;
+let speed = 0;
+let baseTitle: string | undefined;
+let lock: { release: () => Promise<void> } | null = null;
+let locking = false;
+
+/** Bytes of a video still to send, from the pieces it remembers. */
+function leftToSend(id: string) {
+  const o = owed.get(id);
+  if (!o || o.p.uploaded) return 0;
+  const pct = useLibrary.getState().jobs[id]?.upload ?? sentPct(o.p) ?? 0;
+  return Math.max(0, o.p.size * (1 - pct / 100));
+}
+
+function joinBatch(id: string) {
+  const o = owed.get(id);
+  if (o) batch.set(id, o.p.size);
+  watch();
+}
+
+const working = () => upQueued.size + upActive.size + prQueued.size + prActive.size > 0;
+
+/** Keeps the screen on while there's work, so the computer doesn't sleep through a long batch. */
+function stayAwake(on: boolean) {
+  const wl = (navigator as unknown as { wakeLock?: { request: (t: "screen") => Promise<{ release: () => Promise<void>; addEventListener: (e: "release", f: () => void) => void }> } }).wakeLock;
+  if (!on) {
+    void lock?.release().catch(() => {});
+    lock = null;
+    return;
+  }
+  // Browsers only allow it on a visible tab, and drop it when the tab is hidden: asked again each tick.
+  if (lock || locking || !wl || document.visibilityState !== "visible") return;
+  locking = true;
+  wl.request("screen")
+    .then((l) => {
+      lock = l;
+      l.addEventListener("release", () => {
+        if (lock === l) lock = null;
+      });
+    })
+    .catch(() => {})
+    .finally(() => (locking = false));
+}
+
+function tick() {
+  const now = Date.now();
+  const dt = (now - lastTick) / 1000;
+  if (dt >= 0.5) {
+    const rate = (sentBytes - lastSent) / dt;
+    // Smoothed over about half a minute: pieces land in bursts.
+    speed = upActive.size ? (speed ? speed * 0.93 + rate * 0.07 : rate) : 0;
+    lastTick = now;
+    lastSent = sentBytes;
+  }
+  let total = 0;
+  let left = 0;
+  let filesLeft = 0;
+  for (const [id, size] of batch) {
+    total += size;
+    if (upQueued.has(id) || upActive.has(id)) {
+      left += leftToSend(id);
+      filesLeft++;
+    }
+  }
+  const busy = working();
+  stayAwake(busy);
+  if (typeof document !== "undefined") {
+    const mark = /^(↑ \d+% · |Reading \d+ · )/;
+    if (baseTitle === undefined || !mark.test(document.title)) baseTitle = document.title.replace(mark, "");
+    const reading = prQueued.size + prActive.size;
+    const want = filesLeft && total ? `↑ ${Math.floor(((total - left) / total) * 100)}% · ${baseTitle}` : reading ? `Reading ${reading} · ${baseTitle}` : baseTitle;
+    if (document.title !== want) document.title = want;
+  }
+  if (!busy) {
+    clearInterval(ticker);
+    ticker = undefined;
+    const n = batch.size;
+    const bad = [...batch.keys()].filter((id) => {
+      const it = useLibrary.getState().items[id];
+      return it && (!it.uploaded || it.errors?.upload);
+    }).length;
+    batch.clear();
+    speed = 0;
+    useLibrary.setState({ transfer: undefined });
+    if (n) announce(n, bad);
+    return;
+  }
+  useLibrary.setState({
+    transfer: { files: batch.size, filesLeft, total, left, speed, reading: prQueued.size + prActive.size, awake: !!lock },
+  });
+}
+
+/** Starts the once-a-second look at the batch; it stops itself when the work runs out. */
+function watch() {
+  if (ticker || typeof window === "undefined") return;
+  lastTick = Date.now();
+  lastSent = sentBytes;
+  ticker = setInterval(tick, 1000);
+}
+
+/** Whether this browser will say when a batch is done: "ask" until the person has answered. */
+export function notifyState(): "on" | "ask" | "off" {
+  if (typeof Notification === "undefined") return "off";
+  return Notification.permission === "granted" ? "on" : Notification.permission === "denied" ? "off" : "ask";
+}
+
+/** Asks (after a click) to send one notification when the batch is done. */
+export async function askNotify() {
+  if (typeof Notification === "undefined") return "off" as const;
+  await Notification.requestPermission().catch(() => {});
+  return notifyState();
+}
+
+/** A batch finished while the person was elsewhere: tell them, if they said they want that. */
+function announce(n: number, bad: number) {
+  if (typeof Notification === "undefined" || Notification.permission !== "granted" || document.visibilityState === "visible") return;
+  const videos = (k: number) => `${k} video${k === 1 ? "" : "s"}`;
+  try {
+    new Notification(bad ? `Footage: ${videos(n - bad)} uploaded, ${bad} need a look` : `Footage: ${videos(n)} uploaded`, {
+      body: bad ? "Open Footage to see which ones stopped." : "Everything is in the library and searchable.",
+      tag: "content-hub-footage",
+    });
+  } catch {
+    // Some browsers only allow notifications from a service worker; the page still shows it.
+  }
+}
 
 const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv|avi|3gp)$/i;
 export const isVideoFile = (f: File) => f.type.startsWith("video/") || VIDEO_EXT.test(f.name);
@@ -384,14 +582,23 @@ export async function addIncoming(list: Incoming[], opts: { process?: boolean; k
     }
 
   const fresh: Owed[] = [];
+  const dropped = new Set<string>();
   for (const x of list.filter((v) => isVideoFile(v.file))) {
-    const same = byKey.get(`${x.file.name}|${x.file.size}`) ?? [];
+    const key = `${x.file.name}|${x.file.size}`;
+    const same = byKey.get(key) ?? [];
     if (same.some((i) => i.uploaded)) {
       out.skipped++;
       continue;
     }
     // A record still waiting for this file (stopped part way, here or on another computer).
     const waiting = same.find((i) => !owed.get(i.id)?.file);
+    // The same file twice: already going up from this tab (dropped again
+    // while the first was in line), or two copies in one drop. One is enough.
+    if (opts.skipExisting && ((same.length && !waiting) || (!same.length && dropped.has(key)))) {
+      out.skipped++;
+      continue;
+    }
+    dropped.add(key);
     if (waiting) {
       byKey.set(`${x.file.name}|${x.file.size}`, same.filter((i) => i !== waiting));
       const prev = owed.get(waiting.id)?.p;
@@ -459,7 +666,29 @@ export async function addIncoming(list: Incoming[], opts: { process?: boolean; k
   }
   saveCache();
   for (const o of fresh) start(o);
+  for (const o of fresh) queueLook(o);
   return out;
+}
+
+/**
+ * A still and the length for a card as soon as its video is dropped, so a
+ * batch of camera files (C0051, C0052, ...) can be told apart long before
+ * each one's turn to upload or be read. One key frame per file.
+ */
+function queueLook(o: Owed) {
+  const id = o.p.id;
+  lookLane(async () => {
+    const it = useLibrary.getState().items[id];
+    if (!o.file || !o.p.created || !it || it.poster) return;
+    const seen = await quickLook(o.file).catch(() => null);
+    const now = useLibrary.getState().items[id];
+    if (!seen || !now) return;
+    await updateFootage(id, {
+      ...(now.duration ? {} : { duration: seen.duration }),
+      ...(now.width || !seen.width ? {} : { width: seen.width, height: seen.height }),
+      ...(now.poster || !seen.poster ? {} : { poster: seen.poster }),
+    }).catch(() => {});
+  });
 }
 
 /** Studio's way in: files made in the browser, uploaded for this visit. Returns their ids. */
@@ -482,19 +711,36 @@ function start(o: Owed) {
     else setJob(o.p.id, { stage: "paused", wait: o.p.handle || o.p.root ? "permission" : "file", upload: sentPct(o.p) });
   }
   if (o.p.analyse) {
-    // From the file on disk when it's here; read back from storage once it's there.
-    if (o.file) queueProcess(o.p.id, o.file);
-    else if (o.p.uploaded) queueProcess(o.p.id, fileUrl(o.p.path));
+    // From the file on disk when it's here; read back from storage once it's
+    // there. Carrying on (after a reload) keeps what was already read.
+    if (o.file) queueProcess(o.p.id, o.file, false, true);
+    else if (o.p.uploaded) queueProcess(o.p.id, fileUrl(o.p.path), false, true);
   }
   if (o.p.uploaded && !o.p.analyse) settle(o.p.id);
+}
+
+// Videos the person asked for first, ahead of smallest-first.
+const first = new Set<string>();
+
+/** Whether a video is in line to upload from this tab (so it can be moved up). */
+export const inLineToUpload = (id: string) => upQueued.has(id);
+
+/** Moves a waiting video to the front: it goes up as soon as one of the two uploads in flight finishes. */
+export function uploadNext(id: string) {
+  if (!upQueued.has(id)) return;
+  first.add(id);
+  setJob(id, { next: true });
 }
 
 function queueUpload(id: string) {
   if (upQueued.has(id) || upActive.has(id)) return;
   upQueued.add(id);
   if (!prActive.has(id)) setJob(id, { stage: "queued", wait: undefined, note: undefined });
+  joinBatch(id);
   uploadLane(async () => {
     upQueued.delete(id);
+    first.delete(id);
+    if (useLibrary.getState().jobs[id]?.next) setJob(id, { next: false });
     const o = owed.get(id);
     if (!o?.file || o.p.uploaded) return settle(id);
     const file = o.file;
@@ -508,13 +754,16 @@ function queueUpload(id: string) {
           o.p.created = true;
           keepSaved(o);
         }
-        setJob(id, { upload: sentPct(o.p) ?? 0, ...(prActive.has(id) ? {} : { stage: "uploading" }) });
+        setJob(id, { upload: sentPct(o.p) ?? 0, sending: true, ...(prActive.has(id) ? {} : { stage: "uploading" }) });
         await uploadResumable(o.p, file, {
           storage: await keepTrying(storageNow, ac.signal, onWait),
           signal: ac.signal,
           onProgress: (pct) => setJob(id, { upload: pct }),
           onWait,
           save: () => keepSaved(o),
+          // Six connections in all: three each for two files, all six for one alone.
+          streams: () => (upActive.size > 1 ? 3 : 6),
+          onBytes: (n) => (sentBytes += n),
         });
         await keepTrying(() => updateFootage(id, { uploaded: true, errors: { upload: null } }), ac.signal, onWait);
         o.p.uploaded = true;
@@ -534,16 +783,18 @@ function queueUpload(id: string) {
       } finally {
         upActive.delete(id);
         end(id);
+        if (useLibrary.getState().jobs[id]) setJob(id, { sending: false });
       }
     });
     if (!ran) setJob(id, { stage: "paused", wait: "tab" });
     settle(id);
-  });
+  }, () => (first.has(id) ? -1 : leftToSend(id)));
 }
 
-function queueProcess(id: string, src: MediaSource, visualsOnly = false) {
+function queueProcess(id: string, src: MediaSource, visualsOnly = false, resume = false) {
   if (prQueued.has(id) || prActive.has(id)) return;
   prQueued.add(id);
+  watch();
   if (!upActive.has(id)) setJob(id, { stage: "queued" });
   processLane(async () => {
     prQueued.delete(id);
@@ -551,7 +802,7 @@ function queueProcess(id: string, src: MediaSource, visualsOnly = false) {
       prActive.add(id);
       const ac = begin(id);
       try {
-        await processVideo(id, src, ac.signal, visualsOnly);
+        await processVideo(id, src, ac.signal, visualsOnly, resume);
       } catch {
         // The record carries the error ("Needs a retry").
       } finally {
@@ -567,7 +818,7 @@ function queueProcess(id: string, src: MediaSource, visualsOnly = false) {
       }
     });
     settle(id);
-  });
+  }, () => useLibrary.getState().items[id]?.file.size ?? 0);
 }
 
 /** After a video's upload or processing ends: what it shows now, and whether it's still owed. */
@@ -775,19 +1026,28 @@ export function makeStoryboards(ids: string[]) {
 export const stopProcessing = (id: string) => controllers.get(id)?.abort();
 export const isProcessingHere = (id: string) => controllers.has(id);
 
-async function processVideo(id: string, src: MediaSource, signal: AbortSignal, visualsOnly = false) {
+/**
+ * `resume`: carrying on after a reload rather than starting over on request.
+ * A step that had already finished isn't done again, and a transcript picks
+ * up after the last stretch it saved.
+ */
+async function processVideo(id: string, src: MediaSource, signal: AbortSignal, visualsOnly = false, resume = false) {
   setJob(id, { stage: "reading" });
   const p = await probe(src);
   const item = useLibrary.getState().items[id];
+  const keepVisuals = resume && item?.steps.visuals === "done";
+  const keepTranscript = visualsOnly || (resume && item?.steps.transcript === "done");
+  const heard = resume && !keepTranscript ? (item?.transcript ?? []) : [];
   await updateFootage(id, {
     duration: p.duration,
     width: p.width,
     height: p.height,
     ...(p.recordedAt ? { recordedAt: p.recordedAt } : {}),
     ...(p.location ? { location: p.location } : {}),
-    steps: visualsOnly
-      ? { visuals: p.hasVideo ? "running" : "skipped" }
-      : { visuals: p.hasVideo ? "running" : "skipped", transcript: p.hasAudio ? "running" : "skipped" },
+    steps: {
+      ...(keepVisuals ? {} : { visuals: p.hasVideo ? ("running" as const) : ("skipped" as const) }),
+      ...(keepTranscript ? {} : { transcript: p.hasAudio ? ("running" as const) : ("skipped" as const) }),
+    },
   });
   if (p.location && !item?.location?.place) {
     api
@@ -795,14 +1055,27 @@ async function processVideo(id: string, src: MediaSource, signal: AbortSignal, v
       .then(({ place }) => updateFootage(id, { location: { ...p.location!, place } }))
       .catch(() => {});
   }
-  setJob(id, { stage: "working", visuals: 0, ...(visualsOnly ? {} : { transcript: 0 }) });
+  setJob(id, { stage: "working", ...(keepVisuals ? {} : { visuals: 0 }), ...(keepTranscript ? {} : { transcript: 0 }) });
   await Promise.allSettled([
-    p.hasVideo ? runVisuals(id, src, p.duration, signal) : Promise.resolve(),
-    p.hasAudio && !visualsOnly ? runTranscript(id, src, p.duration, signal) : Promise.resolve(),
+    p.hasVideo && !keepVisuals ? runVisuals(id, src, p.duration, signal) : Promise.resolve(),
+    p.hasAudio && !keepTranscript ? runTranscript(id, src, p.duration, signal, heard) : Promise.resolve(),
   ]);
 }
 
 const BATCH = 12;
+
+/** A request to Claude, tried up to four times with a growing pause: one busy moment shouldn't sink an hour of footage. */
+async function patiently<T>(run: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  for (let tries = 0; ; tries++) {
+    if (signal.aborted) throw new DOMException("Stopped", "AbortError");
+    try {
+      return await run();
+    } catch (e) {
+      if (tries >= 3) throw e;
+      await new Promise((r) => setTimeout(r, 1500 * 3 ** tries));
+    }
+  }
+}
 
 async function runVisuals(id: string, src: MediaSource, duration: number, signal: AbortSignal) {
   const every = frameInterval(duration);
@@ -810,22 +1083,48 @@ async function runVisuals(id: string, src: MediaSource, duration: number, signal
   const shots: FootageShot[] = [];
   const thumbs: FootageThumbs = {};
   let poster: string | undefined;
-  let batches = 0;
+  // Frames are decoded faster than Claude describes them, so up to three
+  // groups are with Claude at once; their shots are put back in order as
+  // they return.
+  const found: { shot: FootageShot; thumb: string }[][] = [];
+  const asking = new Set<Promise<void>>();
+  let merged = 0;
+  let described = 0;
+  let sent = 0;
+  let failed: unknown;
   try {
-    const sprite = await sampleFrames(src, { duration, every, batch: BATCH, signal }, async (frames: Frame[], done, total) => {
+    const sprite = await sampleFrames(src, { duration, every, batch: BATCH, signal }, async (frames: Frame[], _done, total) => {
+      if (failed) throw failed;
       if (!poster) poster = frames.find((f) => f.t >= duration * 0.1)?.thumb;
-      const send = () => api.describe(frames.map((f) => ({ t: f.t, data: f.jpeg })), every, name);
-      // One retry: a single flaky request shouldn't sink an hour of footage.
-      const { shots: found } = await send().catch(() => send());
-      for (const s of found) {
-        const frame = frames.reduce((a, b) => (Math.abs(b.t - s.start) < Math.abs(a.t - s.start) ? b : a));
-        thumbs[shots.length] = frame.thumb;
-        shots.push(s);
-      }
-      setJob(id, { visuals: (done / total) * 100 });
-      // Save as it goes, so a long video is searchable before it's finished.
-      if (++batches % 5 === 0) await updateFootage(id, { shots: [...shots], frameEvery: every });
+      const k = sent++;
+      const task = (async () => {
+        const got = await patiently(() => api.describe(frames.map((f) => ({ t: f.t, data: f.jpeg })), every, name), signal);
+        found[k] = got.shots.map((shot) => ({
+          shot,
+          thumb: frames.reduce((a, b) => (Math.abs(b.t - shot.start) < Math.abs(a.t - shot.start) ? b : a)).thumb,
+        }));
+        described += frames.length;
+        setJob(id, { visuals: Math.min(99, (described / total) * 100) });
+        const before = merged;
+        while (found[merged]) {
+          for (const f of found[merged]) {
+            thumbs[shots.length] = f.thumb;
+            shots.push(f.shot);
+          }
+          merged++;
+        }
+        // Save as it goes, so a long video is searchable before it's finished.
+        if (Math.floor(merged / 5) > Math.floor(before / 5)) await updateFootage(id, { shots: [...shots], frameEvery: every });
+      })()
+        .catch((e) => {
+          failed ??= e;
+        })
+        .finally(() => asking.delete(task));
+      asking.add(task);
+      if (asking.size >= 3) await Promise.race(asking);
     });
+    await Promise.all(asking);
+    if (failed) throw failed;
     poster ??= thumbs[0];
     await api.saveThumbs(id, thumbs);
     thumbCache.set(id, thumbs);
@@ -855,11 +1154,18 @@ async function runVisuals(id: string, src: MediaSource, duration: number, signal
 /** Whisper windows: 5 minutes of audio at a time keeps memory flat on long recordings. */
 const WINDOW = 300;
 
-async function runTranscript(id: string, src: MediaSource, duration: number, signal: AbortSignal) {
-  const lines: FootageLine[] = [];
+async function runTranscript(id: string, src: MediaSource, duration: number, signal: AbortSignal, heard: FootageLine[] = []) {
+  // Lines are saved a whole window at a time, so the window holding the last
+  // saved line, and every one before it, is finished: carry on after it.
+  const lines: FootageLine[] = [...heard];
+  const upTo = heard.length ? heard[heard.length - 1].start : -1;
   const off = onModelDownload((loaded, total) => total && setJob(id, { model: (loaded / total) * 100 }));
   try {
     for await (const w of audioWindows(src, WINDOW, signal)) {
+      if (w.start <= upTo) {
+        setJob(id, { transcript: Math.min(100, ((w.start + w.samples.length / 16000) / Math.max(duration, 1)) * 100) });
+        continue;
+      }
       const chunks = await transcribe(w.samples);
       const windowEnd = w.start + w.samples.length / 16000;
       chunks.forEach((c, i) => {

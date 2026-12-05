@@ -16,7 +16,6 @@ import {
   Sparkles,
   Trash2,
   Upload,
-  WifiOff,
   X,
 } from "lucide-react";
 import { Button, cx, PageHeader } from "@/components/ui";
@@ -25,11 +24,13 @@ import { pickedFromDrop, pickedFromInput, pickFolder, pickVideos, type Picked } 
 import { AboutDialog } from "@/components/library/AboutDialog";
 import { Results } from "@/components/library/Results";
 import { ScrubPoster } from "@/components/library/Scrub";
+import { UploadPanel } from "@/components/library/UploadPanel";
 import { SearchBar, useFootageSearch } from "@/components/library/SearchBar";
 import { formatDate, statusOf } from "@/components/library/shared";
 import {
   addFolder,
   addIncoming,
+  inLineToUpload,
   allFolders,
   deleteFolder,
   deleteFootage,
@@ -43,6 +44,7 @@ import {
   resumeUploads,
   updateFootage,
   useLibrary,
+  uploadNext,
   waitingHere,
   type Added,
 } from "@/lib/footage/library";
@@ -232,13 +234,7 @@ function Library() {
                     </button>
                   </p>
                 )}
-                {busy > 0 && (
-                  <p className="mb-3 flex items-center gap-2 text-xs text-muted" data-library-busy>
-                    {offline ? <WifiOff className="size-3.5 text-warning" /> : <LoaderCircle className="size-3.5 animate-spin" />}
-                    {offline ? "No internet. Uploads carry on by themselves when it's back. " : `Working on ${busy} video${busy === 1 ? "" : "s"}. `}
-                    <span className="text-faint">Keep this tab open; if it closes, they pick up where they stopped next time you open Footage.</span>
-                  </p>
-                )}
+                <UploadPanel busy={busy} offline={offline} />
                 {waiting.length > 0 && (
                   <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-line bg-surface px-3 py-2.5 text-xs text-muted" data-library-waiting>
                     <span>
@@ -734,6 +730,9 @@ function SelectionBar({
 
 /** The ⋯ under a video's thumbnail: Delete, asked once more before it goes (file, labels and all, for everyone). */
 function CardMenu({ item }: { item: Footage }) {
+  const job = useLibrary((s) => s.jobs[item.id]);
+  // Waiting its turn to upload from this tab: it can be moved to the front.
+  const canGoNext = !item.uploaded && job?.stage === "queued" && !job.next && inLineToUpload(item.id);
   const [open, setOpen] = useState(false);
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -803,14 +802,30 @@ function CardMenu({ item }: { item: Footage }) {
               </div>
             </div>
           ) : (
-            <button
-              role="menuitem"
-              onClick={() => setAsking(true)}
-              className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-xs font-medium text-critical-text hover:bg-critical/10"
-              data-library-card-delete
-            >
-              <Trash2 className="size-3.5" /> Delete
-            </button>
+            <>
+              {canGoNext && (
+                // Smallest go first, which leaves a long, important video for last unless it's moved up.
+                <button
+                  role="menuitem"
+                  onClick={() => {
+                    uploadNext(item.id);
+                    setOpen(false);
+                  }}
+                  className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-xs font-medium text-muted hover:bg-surface-3 hover:text-ink"
+                  data-library-card-next
+                >
+                  <Upload className="size-3.5" /> Upload this next
+                </button>
+              )}
+              <button
+                role="menuitem"
+                onClick={() => setAsking(true)}
+                className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-xs font-medium text-critical-text hover:bg-critical/10"
+                data-library-card-delete
+              >
+                <Trash2 className="size-3.5" /> Delete
+              </button>
+            </>
           )}
           {error && <p className="px-2.5 pb-1.5 pt-1 text-[11px] text-critical-text">{error}</p>}
         </div>
