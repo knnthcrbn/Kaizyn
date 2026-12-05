@@ -108,7 +108,10 @@ was said or shown. Typing "Tesla", "$1 million a month" or "Fort Lauderdale"
 lists the moments, each with a thumbnail and timestamp; clicking one plays
 from that second. A moment can be linked, or added to a pipeline card. The
 ⋯ under each card deletes a video (it asks once; the file, its labels and its
-record go for everyone).
+record go for everyone). To delete several, press **Select** above the videos
+(or the tick that shows on a card when you hover it), pick them (shift-click
+for a run, or Select all), then Delete in the bar along the bottom. They go
+four at a time; any that fail stay picked with the reason, to try again.
 
 How each video becomes searchable, all in the uploader's browser while the
 file uploads (keep the tab open until it says Searchable):
@@ -167,8 +170,11 @@ at a time, two files at once), and each piece is noted as it lands, so:
 - A video whose file never arrived says **Not uploaded yet** on its card,
   even when its words and shots are already searchable (they're read from the
   uploader's copy while it uploads), because it can't play until the file is in.
-- The tab warns before closing while anything is still uploading, and only
-  one tab works on a video at a time. Clippers never see a video until it
+- **Moving around the hub** (Studio, Calendar, anything in the sidebar)
+  doesn't stop an upload; closing the tab or the browser does, as with any
+  website (Google Drive's web page included). The tab warns before closing
+  while anything is still uploading, and only one tab works on a video at a
+  time. Clippers never see a video until it
   has finished uploading.
 
 Code: `src/lib/footage/transfer.ts` (pieces, retries, waits),

@@ -2,12 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
+  Check,
   ChevronRight,
   Ellipsis,
   Folder,
   FolderInput,
   FolderPlus,
   Layers,
+  ListChecks,
   LoaderCircle,
   Pencil,
   Play,
@@ -15,6 +17,7 @@ import {
   Trash2,
   Upload,
   WifiOff,
+  X,
 } from "lucide-react";
 import { Button, cx, PageHeader } from "@/components/ui";
 import { Detail } from "@/components/library/Detail";
@@ -30,6 +33,7 @@ import {
   allFolders,
   deleteFolder,
   deleteFootage,
+  deleteMany,
   isVideoFile,
   loadLibrary,
   makeStoryboards,
@@ -77,6 +81,14 @@ function Library() {
   const folderInput = useRef<HTMLInputElement>(null);
   const [added, setAdded] = useState<Added | null>(null);
   const [resuming, setResuming] = useState(false);
+  // Picking videos to delete several at once; null when not picking.
+  const [picked, setPicked] = useState<string[] | null>(null);
+  const anchor = useRef<string | null>(null);
+  // A selection is for the folder it was made in; another folder starts clean.
+  const goFolder = (f: string) => {
+    setFolder(f);
+    setPicked(null);
+  };
 
   useEffect(() => {
     // Uploads a refresh or a lost connection stopped carry on from here.
@@ -124,6 +136,21 @@ function Library() {
   const unfinished = loaded ? items.filter((i) => !i.uploaded && !jobs[i.id]) : [];
   // Videos that can't be scrubbed on hover yet: added before previews existed, or Studio's exports.
   const noPreview = loaded ? items.filter((i) => needsStory(i) && !jobs[i.id]) : [];
+  const chosen = picked ? picked.filter((id) => itemsMap[id]) : [];
+  // Click picks or unpicks one; shift-click picks everything between it and the last one clicked.
+  const toggle = (id: string, run: boolean) => {
+    const order = inFolder.map((i) => i.id);
+    const from = anchor.current ? order.indexOf(anchor.current) : -1;
+    const to = order.indexOf(id);
+    anchor.current = id;
+    setPicked((p) => {
+      const now = new Set(p ?? []);
+      if (run && from >= 0 && to >= 0) for (const x of order.slice(Math.min(from, to), Math.max(from, to) + 1)) now.add(x);
+      else if (now.has(id)) now.delete(id);
+      else now.add(id);
+      return [...now];
+    });
+  };
 
   return (
     <div
@@ -178,7 +205,7 @@ function Library() {
       />
 
       <div className="flex flex-col gap-6 lg:flex-row">
-        <FolderRail current={folder} folders={folders} items={items} onPick={setFolder} />
+        <FolderRail current={folder} folders={folders} items={items} onPick={goFolder} />
 
         <div className="min-w-0 flex-1">
           <SearchBar s={find} folder={folder} />
@@ -260,7 +287,7 @@ function Library() {
                     {subfolders.map((f) => (
                       <button
                         key={f}
-                        onClick={() => setFolder(f)}
+                        onClick={() => goFolder(f)}
                         className="flex h-11 items-center gap-2 rounded-lg border border-line bg-surface px-3 text-left text-[13px] text-muted hover:border-line-strong hover:text-ink"
                       >
                         <Folder className="size-4 shrink-0 text-faint" />
@@ -269,12 +296,33 @@ function Library() {
                     ))}
                   </div>
                 )}
+                {loaded && inFolder.length > 0 && picked === null && (
+                  <div className="-mt-1 mb-2 flex justify-end">
+                    <button
+                      onClick={() => {
+                        anchor.current = null;
+                        setPicked([]);
+                      }}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted hover:bg-surface-2 hover:text-ink"
+                      data-library-select
+                    >
+                      <ListChecks className="size-3.5" /> Select
+                    </button>
+                  </div>
+                )}
                 {!loaded ? (
                   <p className="text-xs text-faint">Loading…</p>
                 ) : inFolder.length ? (
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
+                  <div className={cx("grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4", picked && "pb-24")}>
                     {inFolder.map((i) => (
-                      <Card key={i.id} item={i} onOpen={(at) => setOpen({ id: i.id, at })} />
+                      <Card
+                        key={i.id}
+                        item={i}
+                        onOpen={(at) => setOpen({ id: i.id, at })}
+                        picking={picked !== null}
+                        picked={chosen.includes(i.id)}
+                        onPick={(run) => toggle(i.id, run)}
+                      />
                     ))}
                   </div>
                 ) : (
@@ -304,6 +352,16 @@ function Library() {
             <p className="mt-1 text-xs text-faint">Folders keep their structure.</p>
           </div>
         </div>
+      )}
+
+      {picked && !query && (
+        <SelectionBar
+          chosen={chosen}
+          total={inFolder.length}
+          onAll={() => setPicked(chosen.length === inFolder.length ? [] : inFolder.map((i) => i.id))}
+          onLeft={(ids) => setPicked(ids)}
+          onDone={() => setPicked(null)}
+        />
       )}
 
       {teaching && <AboutDialog onClose={() => setTeaching(false)} />}
@@ -480,7 +538,19 @@ function FolderRail({
   );
 }
 
-function Card({ item, onOpen }: { item: Footage; onOpen: (at?: number) => void }) {
+function Card({
+  item,
+  onOpen,
+  picking,
+  picked,
+  onPick,
+}: {
+  item: Footage;
+  onOpen: (at?: number) => void;
+  picking: boolean;
+  picked: boolean;
+  onPick: (run: boolean) => void;
+}) {
   const job = useLibrary((s) => s.jobs[item.id]);
   const status = statusOf(item, job);
   const portrait = (item.height ?? 0) > (item.width ?? 1);
@@ -491,15 +561,19 @@ function Card({ item, onOpen }: { item: Footage; onOpen: (at?: number) => void }
     // another, and the card clips its corners, which would cut the menu off.
     // self-start: as a grid item the wrapper would stretch to the row's tallest
     // (portrait) card and leave the ⋯ floating below a shorter one.
-    <div className="relative self-start" data-library-card={item.name}>
+    <div className="group/card relative self-start" data-library-card={item.name} data-picked={picked || undefined}>
       <button
-        onClick={() => onOpen(scrubAt.current ?? undefined)}
-        draggable
+        onClick={(e) => (picking ? onPick(e.shiftKey) : onOpen(scrubAt.current ?? undefined))}
+        aria-pressed={picking ? picked : undefined}
+        draggable={!picking}
         onDragStart={(e) => {
           e.dataTransfer.setData("text/footage-id", item.id);
           e.dataTransfer.effectAllowed = "move";
         }}
-        className="group block w-full overflow-hidden rounded-xl border border-line bg-surface text-left transition-colors hover:border-line-strong"
+        className={cx(
+          "group block w-full overflow-hidden rounded-xl border bg-surface text-left transition-colors",
+          picked ? "border-white ring-1 ring-white" : "border-line hover:border-line-strong",
+        )}
       >
         <ScrubPoster item={item} className={cx("w-full", portrait ? "aspect-[4/5]" : "aspect-video")} onScrub={(t) => (scrubAt.current = t)}>
           {item.duration ? (
@@ -534,7 +608,126 @@ function Card({ item, onOpen }: { item: Footage; onOpen: (at?: number) => void }
           </div>
         </div>
       </button>
-      <CardMenu item={item} />
+      {/* The tick: on hover to start picking (shift-click for a run), always there while picking.
+          Hidden on touch screens until Select is on, where an invisible one would catch taps. */}
+      <button
+        onClick={(e) => onPick(e.shiftKey)}
+        aria-label={picked ? `Unselect ${item.name}` : `Select ${item.name}`}
+        aria-pressed={picked}
+        className={cx(
+          "absolute right-2 top-2 z-10 grid size-6 place-items-center rounded-full border transition-opacity",
+          picked ? "border-white bg-white text-black" : "border-white/80 bg-black/45 text-transparent hover:text-white/80",
+          picking ? "opacity-100" : "opacity-0 focus-visible:opacity-100 group-hover/card:opacity-100 [@media(hover:none)]:hidden",
+        )}
+        data-library-card-tick
+      >
+        <Check className="size-3.5" strokeWidth={3} />
+      </button>
+      {!picking && <CardMenu item={item} />}
+    </div>
+  );
+}
+
+/**
+ * Along the bottom while picking: how many, all or none, and Delete, asked
+ * once more in place. Deletes four at a time with a count; any that fail stay
+ * picked with the reason, so Delete can be pressed again.
+ */
+function SelectionBar({
+  chosen,
+  total,
+  onAll,
+  onLeft,
+  onDone,
+}: {
+  chosen: string[];
+  total: number;
+  onAll: () => void;
+  onLeft: (ids: string[]) => void;
+  onDone: () => void;
+}) {
+  const [asking, setAsking] = useState(false);
+  const [done, setDone] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const deleting = done !== null;
+  const n = chosen.length;
+  const videos = (k: number) => `${k} video${k === 1 ? "" : "s"}`;
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && !deleting && onDone();
+    document.addEventListener("keydown", esc);
+    return () => document.removeEventListener("keydown", esc);
+  }, [deleting, onDone]);
+  const run = async () => {
+    const ids = chosen;
+    setAsking(false);
+    setError("");
+    setDone(0);
+    const failed = await deleteMany(ids, setDone);
+    setDone(null);
+    if (!failed.length) return onDone();
+    onLeft(failed.map((f) => f.id));
+    setError(`Couldn't delete ${videos(failed.length)}: ${failed[0].error}`);
+  };
+  return (
+    <div
+      className="fixed inset-x-4 bottom-4 z-30 mx-auto flex max-w-xl flex-wrap items-center gap-x-2 gap-y-1.5 rounded-xl border border-line-strong bg-surface-2/95 px-3 py-2 shadow-2xl shadow-black/50 backdrop-blur"
+      role="toolbar"
+      aria-label="Selected videos"
+      data-library-selection
+    >
+      {deleting ? (
+        <p className="flex h-8 items-center gap-2 text-xs text-muted" data-library-selection-progress>
+          <LoaderCircle className="size-3.5 animate-spin" /> Deleting {done} of {n}…
+        </p>
+      ) : asking ? (
+        <>
+          <p className="text-xs text-muted">Delete {videos(n)} for everyone? Their files and labels go too.</p>
+          <div className="ml-auto flex gap-1.5">
+            <button
+              onClick={run}
+              className="h-8 rounded-md bg-critical/15 px-3 text-xs font-medium text-critical-text hover:bg-critical/25"
+              data-library-selection-confirm
+            >
+              Delete {n}
+            </button>
+            <button onClick={() => setAsking(false)} className="h-8 rounded-md px-2.5 text-xs text-faint hover:bg-surface-3 hover:text-ink">
+              Cancel
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <span className="text-xs font-medium text-ink" data-library-selection-count>
+            {n} selected
+          </span>
+          <button onClick={onAll} className="h-8 rounded-md px-2 text-xs text-muted hover:bg-surface-3 hover:text-ink" data-library-select-all>
+            {n === total ? "Select none" : `Select all ${total}`}
+          </button>
+          <div className="ml-auto flex gap-1.5">
+            <button
+              onClick={() => setAsking(true)}
+              disabled={!n}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-critical-text hover:bg-critical/10 disabled:opacity-40 disabled:hover:bg-transparent"
+              data-library-selection-delete
+            >
+              <Trash2 className="size-3.5" /> Delete
+            </button>
+            <button
+              onClick={onDone}
+              aria-label="Stop selecting"
+              className="grid size-8 place-items-center rounded-md text-faint hover:bg-surface-3 hover:text-ink"
+              data-library-selection-done
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+        </>
+      )}
+      {error && !deleting && (
+        <p className="w-full text-[11px] text-critical-text" data-library-selection-error>
+          {error}
+        </p>
+      )}
     </div>
   );
 }

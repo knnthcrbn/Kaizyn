@@ -143,7 +143,8 @@ export async function updateFootage(id: string, patch: FootagePatch) {
   return item;
 }
 
-export async function deleteFootage(id: string) {
+/** Takes one video out for good: its upload or processing here stops, then its file, labels and record go. */
+async function removeOne(id: string) {
   controllers.get(id)?.abort();
   owed.delete(id);
   void dropPending(id);
@@ -154,7 +155,36 @@ export async function deleteFootage(id: string) {
     return { items };
   });
   clearJob(id);
+}
+
+export async function deleteFootage(id: string) {
+  await removeOne(id);
   saveCache();
+}
+
+/**
+ * Deletes several, four at a time (a few hundred one by one would take
+ * minutes), saving this browser's copy of the library once at the end.
+ * Returns the ones that couldn't be deleted, and why; the rest are gone.
+ */
+export async function deleteMany(ids: string[], onProgress?: (done: number) => void) {
+  const failed: { id: string; error: string }[] = [];
+  let next = 0;
+  let done = 0;
+  const worker = async () => {
+    while (next < ids.length) {
+      const id = ids[next++];
+      try {
+        await removeOne(id);
+      } catch (e) {
+        failed.push({ id, error: (e as Error).message || "Couldn't delete it." });
+      }
+      onProgress?.(++done);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
+  saveCache();
+  return failed;
 }
 
 const cleanFolder = (f: string) => f.trim().replace(/\/+/g, "/").replace(/^\/|\/$/g, "");
