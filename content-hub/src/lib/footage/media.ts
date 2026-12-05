@@ -146,6 +146,37 @@ function scaled(w: number, h: number, longSide: number) {
 }
 
 /**
+ * Moves each sample time onto a key frame when one is close by (within
+ * `within` seconds). A frame between key frames can only be decoded by
+ * decoding every frame since the last key frame first: on camera files (4K,
+ * a key frame every half second or so) that is most of the video, read and
+ * decoded just to keep one frame in sixty. A key frame decodes by itself, so
+ * sampling them is many times faster and reads a fraction of the file, which
+ * matters most while the same disk is feeding an upload. Files with sparse key
+ * frames (screen recordings) keep their exact times, so nothing is skipped.
+ */
+async function snapToKeys(
+  mb: typeof import("mediabunny"),
+  track: import("mediabunny").InputVideoTrack,
+  times: number[],
+  within: number,
+) {
+  try {
+    const packets = new mb.EncodedPacketSink(track);
+    const out: number[] = [];
+    for (const t of times) {
+      const key = await packets.getKeyPacket(t, { metadataOnly: true });
+      const at = key && t - key.timestamp <= within ? Math.max(0, Number(key.timestamp.toFixed(3))) : t;
+      // Two samples landing on one key frame are one frame.
+      if (!out.length || at > out[out.length - 1]) out.push(at);
+    }
+    return out.length ? out : times;
+  } catch {
+    return times;
+  }
+}
+
+/**
  * Walks the video at `every` seconds, calling onBatch with groups of frames.
  * Awaits each batch, so describing a batch overlaps nothing and memory stays flat.
  */
@@ -163,9 +194,10 @@ export async function sampleFrames(
     const size = scaled(dw, dh, 512);
     const thumbSize = scaled(dw, dh, 192);
     const sink = new mb.CanvasSink(track, { ...size, fit: "contain", poolSize: 2 });
-    const times: number[] = [];
+    const wanted: number[] = [];
     // Start just past zero: a first frame is often black.
-    for (let t = Math.min(0.5, opts.duration / 2); t < opts.duration; t += opts.every) times.push(Number(t.toFixed(2)));
+    for (let t = Math.min(0.5, opts.duration / 2); t < opts.duration; t += opts.every) wanted.push(Number(t.toFixed(2)));
+    const times = await snapToKeys(mb, track, wanted, opts.every / 2);
 
     const small = document.createElement("canvas");
     small.width = thumbSize.width;
@@ -199,6 +231,41 @@ export async function sampleFrames(
     }
     if (pending.length) await onBatch(pending, done, times.length);
     return sprite ? await sprite.finish() : null;
+  } finally {
+    input.dispose();
+  }
+}
+
+/**
+ * A first look at a video the moment it's dropped: how long it is, its size
+ * on screen and one still for its card, so a grid of new uploads shows what
+ * each video is instead of a black tile. Reads the file's header and a single
+ * key frame, so it takes a moment even for a 40 GB file.
+ */
+export async function quickLook(src: MediaSource, signal?: AbortSignal): Promise<{ duration: number; width?: number; height?: number; poster?: string }> {
+  const { mb, input } = await open(src);
+  try {
+    const [duration, track] = await Promise.all([input.computeDuration(), input.getPrimaryVideoTrack()]);
+    if (!track || !(await track.canDecode())) return { duration };
+    const [dw, dh] = await Promise.all([track.getDisplayWidth(), track.getDisplayHeight()]);
+    if (signal?.aborted) throw new DOMException("Stopped", "AbortError");
+    // A tenth of the way in, like the poster processing picks; on its key frame.
+    const want = Math.min(Math.max(0.5, duration * 0.1), Math.max(0, duration - 0.1));
+    const [at] = await snapToKeys(mb, track, [want], Infinity);
+    const sink = new mb.CanvasSink(track, { ...scaled(dw, dh, 192), fit: "contain", poolSize: 1 });
+    const wrapped = await sink.getCanvas(at);
+    if (!wrapped) return { duration, width: dw, height: dh };
+    const c = wrapped.canvas;
+    const poster =
+      "toDataURL" in c
+        ? c.toDataURL("image/jpeg", 0.6)
+        : await new Promise<string>((res, rej) => {
+            const r = new FileReader();
+            r.onload = () => res(String(r.result));
+            r.onerror = () => rej(r.error);
+            void canvasToBlob(c, 0.6).then((b) => r.readAsDataURL(b), rej);
+          });
+    return { duration, width: dw, height: dh, poster };
   } finally {
     input.dispose();
   }
@@ -291,7 +358,8 @@ export async function sampleStoryboard(src: MediaSource, duration: number, signa
     const n = Math.min(STORY_MAX, Math.max(2, Math.floor(duration * 2)));
     const first = Math.min(0.5, duration / 4);
     const last = Math.max(first, duration - 0.25);
-    const times = Array.from({ length: n }, (_, i) => Number((first + ((last - first) * i) / (n - 1)).toFixed(2)));
+    const wanted = Array.from({ length: n }, (_, i) => Number((first + ((last - first) * i) / (n - 1)).toFixed(2)));
+    const times = await snapToKeys(mb, track, wanted, (last - first) / (n - 1) / 2);
     const sprite = new Sprite(dw, dh, times);
     const size = scaled(dw, dh, STORY_SIDE);
     const sink = new mb.CanvasSink(track, { ...size, fit: "contain", poolSize: 2 });
@@ -301,7 +369,7 @@ export async function sampleStoryboard(src: MediaSource, duration: number, signa
       if (wrapped) sprite.draw(i, wrapped.canvas as CanvasImageSource);
       i++;
     }
-    return { ...(await sprite.finish()), poster: sprite.still(Math.floor(n * 0.1)) };
+    return { ...(await sprite.finish()), poster: sprite.still(Math.floor(times.length * 0.1)) };
   } finally {
     input.dispose();
   }

@@ -72,16 +72,19 @@ export function statusOf(item: Footage, job?: Job): { label: string; pct?: numbe
   if (job && job.stage !== "done" && job.stage !== "error") {
     if (job.wait === "internet") return { label: "Waiting for internet", pct: job.upload, tone: "busy" };
     if (job.wait === "retrying") return { label: "Retrying", pct: job.upload, tone: "busy" };
-    if (job.stage === "queued") return { label: "Waiting", tone: "busy" };
+    // In line says what for: a card that only says "Waiting" can't tell an
+    // upload that hasn't started from one that's finished.
+    if (job.stage === "queued")
+      return item.uploaded
+        ? { label: "Uploaded · waiting to be read", tone: "busy" }
+        : { label: job.next ? "Next to upload" : "Waiting to upload", pct: job.upload != null && job.upload > 0 ? job.upload : undefined, tone: "busy" };
+    // While its file is going up, that's the number that matters, whatever is being read from it meanwhile.
+    if ((job.sending || job.stage === "uploading") && (job.upload ?? 0) < 100) return { label: "Uploading", pct: job.upload, tone: "busy" };
     if (job.stage === "reading") return { label: "Reading file", tone: "busy" };
     if (job.model != null && job.model < 100) return { label: "Getting speech model", pct: job.model, tone: "busy" };
-    if (job.stage === "uploading" && (job.upload ?? 0) < 100 && job.visuals == null)
-      return { label: "Uploading", pct: job.upload, tone: "busy" };
-    const parts = [job.upload != null && job.upload < 100 ? job.upload : null, job.visuals, job.transcript].filter(
-      (x): x is number => x != null,
-    );
+    const parts = [job.visuals, job.transcript].filter((x): x is number => x != null);
     const pct = parts.length ? parts.reduce((a, b) => a + b, 0) / parts.length : undefined;
-    return { label: "Processing", pct, tone: "busy" };
+    return { label: item.uploaded ? "Making it searchable" : "Reading · upload in line", pct, tone: "busy" };
   }
   const errs = item.errors ?? {};
   if (errs.upload) return { label: "Upload failed", tone: "error" };
