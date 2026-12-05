@@ -313,6 +313,12 @@ export interface Clipper {
   notes: string;
   /** When they agreed to the rules in their portal. */
   acceptedRulesAt?: number;
+  /**
+   * The raw footage they can search, watch and download from their link
+   * (/clip/footage). Unset: none. No folders: all of it. Otherwise only those
+   * folders and the ones inside them.
+   */
+  footage?: { folders: string[] };
   createdAt: number;
   updatedAt: number;
 }

@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { BadgeCheck, Check, Copy, Download, ImagePlus, LoaderCircle, Plus, ShieldAlert, Trophy, Upload, X } from "lucide-react";
+import { BadgeCheck, Check, ChevronRight, Copy, Download, Film, ImagePlus, LoaderCircle, Plus, ShieldAlert, Trophy, Upload, X } from "lucide-react";
 import { BrandMark } from "@/components/BrandMark";
 import { Badge, Button, Segmented, cx, inputCls, selectCls } from "@/components/ui";
 import { isUS } from "@/lib/clipping";
+import { readClipKey } from "@/lib/clipKey";
 import { PLATFORMS, platformLabel } from "@/lib/meta";
 import type { PortalView } from "@/lib/clipServer";
 import type { Platform } from "@/lib/types";
@@ -19,11 +20,6 @@ type Tab = "clips" | "posts" | "accounts" | "board";
 const money = (n: number) => `$${n.toFixed(2)}`;
 const count = (n?: number) => (n == null ? "–" : n >= 10_000 ? `${Math.round(n / 1000)}k` : n.toLocaleString());
 
-/** The key from the link: #k=… (kept out of server logs) or ?k=… */
-function readKey() {
-  const hash = new URLSearchParams(window.location.hash.slice(1));
-  return hash.get("k") ?? new URLSearchParams(window.location.search).get("k") ?? "";
-}
 
 /** Phone screenshots are big; this sends a sharp, much smaller JPEG. */
 async function compress(file: File): Promise<string> {
@@ -38,7 +34,7 @@ async function compress(file: File): Promise<string> {
 
 export default function ClipPortal() {
   // Read once in the browser; the server render has no key and shows the loader either way.
-  const [key] = useState(() => (typeof window === "undefined" ? "" : readKey()));
+  const [key] = useState(() => readClipKey());
   const [view, setView] = useState<PortalView | null>(null);
   const [error, setError] = useState("");
   const [tab, setTab] = useState<Tab>("clips");
@@ -111,6 +107,21 @@ export default function ClipPortal() {
       </div>
 
       {!clipper.acceptedRulesAt && <Rules text={view.rules} onAccept={async () => (await api("/rules", {}), load())} />}
+
+      {view.footage && (
+        <a
+          href={`/clip/footage#k=${encodeURIComponent(key)}`}
+          className="flex items-center gap-3 rounded-xl border border-line bg-surface px-3 py-3 transition-colors hover:border-line-strong"
+          data-portal-footage
+        >
+          <Film className="size-4 shrink-0 text-faint" />
+          <span className="min-w-0 flex-1">
+            <span className="block text-[13px] font-medium text-ink">Raw footage</span>
+            <span className="block text-xs text-faint">Search what&apos;s said and shown, scrub through it and download originals to cut your own clips.</span>
+          </span>
+          <ChevronRight className="size-4 shrink-0 text-faint" />
+        </a>
+      )}
 
       <Segmented
         value={tab}

@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
-import { BadgeCheck, Check, Copy, KeyRound, Plus, UserPlus } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { BadgeCheck, Check, Copy, Film, KeyRound, Plus, UserPlus } from "lucide-react";
 import { Modal } from "@/components/Modal";
 import { FieldLabel, PlatformDot } from "@/components/plan/bits";
 import { Badge, Button, ConfirmAction, Empty, cx, inputCls, selectCls } from "@/components/ui";
 import { clipperStats, isUS, money, newKey } from "@/lib/clipping";
+import { allFolders, loadLibrary, useLibrary } from "@/lib/footage/library";
 import { platformLabel } from "@/lib/meta";
 import { useHub } from "@/lib/store";
 import type { Account, Clipper } from "@/lib/types";
@@ -13,6 +14,7 @@ import { useNow } from "@/lib/useNow";
 
 export const proofUrl = (p: string) => `/api/library/file?path=${encodeURIComponent(p)}`;
 export const portalLink = (c: Pick<Clipper, "key">) => `${typeof window === "undefined" ? "" : window.location.origin}/clip#k=${c.key}`;
+export const footageLink = (c: Pick<Clipper, "key">) => `${typeof window === "undefined" ? "" : window.location.origin}/clip/footage#k=${c.key}`;
 
 const monthStart = (now: number) => {
   const d = new Date(now);
@@ -191,6 +193,8 @@ function ClipperDialog({ id, onClose }: { id: string; onClose: () => void }) {
           <p className="text-[11px] text-ghost">Anyone with this link sees this clipper&apos;s portal. If it gets shared, make a new one.</p>
         </section>
 
+        <FootageAccess clipper={c} set={set} />
+
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <Mini label="Posts" value={String(st.posts)} />
           <Mini label="Verified US views" value={st.usViews.toLocaleString()} />
@@ -249,6 +253,89 @@ function ClipperDialog({ id, onClose }: { id: string; onClose: () => void }) {
         </Button>
       </div>
     </Modal>
+  );
+}
+
+/**
+ * Which raw footage this person can search, watch and download from their
+ * link: none, all of it, or chosen folders (and the folders inside them).
+ */
+function FootageAccess({ clipper: c, set }: { clipper: Clipper; set: (patch: Partial<Clipper>) => void }) {
+  const savedFolders = useLibrary((s) => s.folders);
+  const items = useLibrary((s) => s.items);
+  const folders = useMemo(() => allFolders({ folders: savedFolders, items }), [savedFolders, items]);
+  useEffect(() => {
+    void loadLibrary();
+  }, []);
+  const mode = !c.footage ? "none" : c.footage.folders.length ? "some" : "all";
+  const chosen = new Set(c.footage?.folders ?? []);
+  const count = Object.values(items).filter(
+    (i) => c.footage && (!c.footage.folders.length || c.footage.folders.some((f) => i.folder === f || i.folder.startsWith(`${f}/`))),
+  ).length;
+  return (
+    <section className="space-y-2 rounded-lg border border-line p-3" data-clipper-footage>
+      <div className="flex items-center gap-2 text-xs text-muted">
+        <Film className="size-3.5" /> Footage library
+      </div>
+      <select
+        value={mode}
+        onChange={(e) => {
+          const v = e.target.value;
+          if (v === "none") set({ footage: undefined });
+          else if (v === "all") set({ footage: { folders: [] } });
+          // Start "some" with the first folder ticked, so it never means "all" by accident.
+          else set({ footage: { folders: c.footage?.folders.length ? c.footage.folders : folders.slice(0, 1) } });
+        }}
+        className={cx(selectCls, "w-full")}
+        data-clipper-footage-mode
+      >
+        <option value="none">No access</option>
+        <option value="all">All footage</option>
+        <option value="some" disabled={!folders.length}>
+          Only some folders
+        </option>
+      </select>
+      {mode === "some" && (
+        <div className="flex flex-wrap gap-1.5">
+          {folders.map((f) => {
+            const on = chosen.has(f);
+            return (
+              <button
+                key={f}
+                onClick={() => {
+                  const next = on ? [...chosen].filter((x) => x !== f) : [...chosen, f];
+                  // Unticking the last folder means no access, never everything.
+                  set({ footage: next.length ? { folders: next } : undefined });
+                }}
+                className={cx(
+                  "h-7 rounded-lg border px-2.5 text-xs transition-colors",
+                  on ? "border-line-strong bg-surface-3 text-ink" : "border-line text-faint hover:text-muted",
+                )}
+                data-clipper-footage-folder={f}
+              >
+                {f}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {c.footage ? (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <code className="min-w-0 flex-1 truncate rounded bg-surface-2 px-2 py-1 text-[11px] text-muted" data-clipper-footage-link>
+              {footageLink(c)}
+            </code>
+            <CopyButton text={footageLink(c)} />
+          </div>
+          <p className="text-[11px] text-ghost">
+            {count} video{count === 1 ? "" : "s"} they can search by what&apos;s said and shown, watch and download in full quality. Read-only: they can&apos;t
+            rename, move or delete anything, and never see where a video was filmed beyond the city. Their portal links here too.
+          </p>
+        </>
+      ) : (
+        <p className="text-[11px] text-ghost">Give them footage to cut their own clips from: they search it, scrub it and download originals from their link.</p>
+      )}
+    </section>
   );
 }
 

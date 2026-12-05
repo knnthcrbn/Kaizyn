@@ -3,8 +3,8 @@
 import { create } from "zustand";
 import { createStore, get as idbGet, set as idbSet } from "idb-keyval";
 import { uid } from "../store";
-import { api, fileUrl, uploadVideo } from "./api";
-import { audioWindows, frameInterval, probe, sampleFrames, type Frame, type MediaSource } from "./media";
+import { api, clipperMode, fileUrl, uploadVideo } from "./api";
+import { audioWindows, frameInterval, probe, sampleFrames, sampleStoryboard, type Frame, type MediaSource, type StoryResult } from "./media";
 import { transcribe, onModelDownload } from "./whisper";
 import { PATHS, type Footage, type FootageLine, type FootagePatch, type FootageShot, type FootageThumbs } from "./types";
 
@@ -41,7 +41,8 @@ export const useLibrary = create<LibraryState>(() => ({
 }));
 
 const cache = typeof indexedDB === "undefined" ? undefined : createStore("content-hub-footage", "cache");
-const CACHE_KEY = "items-v1";
+// A clipper's page caches its own (narrower) copy, apart from the hub's.
+const cacheKey = () => (clipperMode() ? "clip-items-v1" : "items-v1");
 
 const setItem = (item: Footage) => useLibrary.setState((s) => ({ items: { ...s.items, [item.id]: item } }));
 const setJob = (id: string, patch: Partial<Job>) =>
@@ -54,26 +55,57 @@ const clearJob = (id: string) =>
   });
 
 function saveCache() {
-  idbSet(CACHE_KEY, useLibrary.getState().items, cache).catch(() => {});
+  idbSet(cacheKey(), useLibrary.getState().items, cache).catch(() => {});
 }
 
 // ---------------------------------------------------------------- loading
 
 let loading: Promise<void> | null = null;
 
+// A clipper's page also remembers which videos are outside their folders (by
+// when each last changed), so it doesn't ask about them again on every visit.
+interface ClipMemo {
+  access: string;
+  hidden: Record<string, number>;
+}
+const MEMO_KEY = "clip-hidden-v1";
+
 /** Loads the catalog, fetching only records that changed since this browser last saw them. */
 export function loadLibrary(force = false) {
   if (loading && !force) return loading;
   loading = (async () => {
     try {
-      const cached = ((await idbGet<Record<string, Footage>>(CACHE_KEY, cache).catch(() => undefined)) ?? {}) as Record<string, Footage>;
+      let cached = ((await idbGet<Record<string, Footage>>(cacheKey(), cache).catch(() => undefined)) ?? {}) as Record<string, Footage>;
       if (!useLibrary.getState().loaded && Object.keys(cached).length) useLibrary.setState({ items: cached });
       const cat = await api.catalog();
-      const stale = cat.items.filter((x) => !cached[x.id] || cached[x.id].updatedAt < x.updatedAt - 1000).map((x) => x.id);
-      const fresh = stale.length ? (await api.items(stale)).items : [];
+      let memo: ClipMemo | undefined;
+      if (clipperMode()) {
+        memo = await idbGet<ClipMemo>(MEMO_KEY, cache).catch(() => undefined);
+        // Their folders changed: start over, so nothing they lost stays on screen.
+        if (!memo || memo.access !== (cat.access ?? "")) {
+          memo = { access: cat.access ?? "", hidden: {} };
+          cached = {};
+          useLibrary.setState({ items: {} });
+        }
+      }
+      const stale = cat.items
+        .filter((x) => (!cached[x.id] && !(memo && memo.hidden[x.id] >= x.updatedAt)) || (cached[x.id] && cached[x.id].updatedAt < x.updatedAt - 1000))
+        .map((x) => x.id);
+      const got = stale.length ? await api.items(stale) : { items: [], hidden: [] };
+      const fresh = got.items;
+      if (memo) {
+        const when = new Map(cat.items.map((x) => [x.id, x.updatedAt]));
+        const hidden: Record<string, number> = {};
+        for (const [id, t] of Object.entries(memo.hidden)) if (when.has(id)) hidden[id] = t;
+        for (const id of got.hidden ?? []) hidden[id] = when.get(id) ?? 0;
+        for (const f of fresh) delete hidden[f.id];
+        await idbSet(MEMO_KEY, { access: memo.access, hidden }, cache).catch(() => {});
+      }
       const items: Record<string, Footage> = {};
       for (const x of cat.items) if (cached[x.id]) items[x.id] = cached[x.id];
       for (const f of fresh) items[f.id] = f;
+      // Moved out of a clipper's folders since they last looked.
+      for (const id of got.hidden ?? []) delete items[id];
       // Keep anything this browser is still creating.
       for (const id of Object.keys(useLibrary.getState().jobs)) {
         const mine = useLibrary.getState().items[id];
@@ -242,8 +274,12 @@ export async function addVideos(files: File[], folder: string, opts: { process?:
   return ids;
 }
 
-/** Runs (or re-runs) processing on a stored video, reading it from storage. */
-export function reprocess(id: string) {
+/**
+ * Runs (or re-runs) processing on a stored video, reading it from storage.
+ * `visualsOnly` re-labels what's on screen (after the About-you note changes)
+ * and leaves the transcript alone, which is the slow part.
+ */
+export function reprocess(id: string, opts: { visualsOnly?: boolean } = {}) {
   const item = useLibrary.getState().items[id];
   if (!item || controllers.has(id)) return;
   setJob(id, { stage: "queued" });
@@ -251,7 +287,7 @@ export function reprocess(id: string) {
     const ac = new AbortController();
     controllers.set(id, ac);
     try {
-      await processVideo(id, fileUrl(item.file.path), ac.signal);
+      await processVideo(id, fileUrl(item.file.path), ac.signal, opts.visualsOnly);
       const it = useLibrary.getState().items[id];
       setJob(id, { stage: it?.errors?.visuals || it?.errors?.transcript ? "error" : "done" });
     } catch (e) {
@@ -264,10 +300,56 @@ export function reprocess(id: string) {
   pump();
 }
 
+/** Saves a storyboard; a failed save only costs the hover preview, never the labels. */
+async function saveStory(id: string, sprite: StoryResult | null) {
+  if (!sprite) return undefined;
+  try {
+    await api.saveStory(id, sprite.blob);
+    return sprite.story;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Videos that can be scrubbed on hover once a storyboard is made for them. */
+export const needsStory = (f: Footage) => f.uploaded && !f.story && !f.errors?.upload;
+
+/**
+ * Makes hover previews for videos that don't have one: those added before
+ * storyboards existed, and Studio's exports (never described). Reads only the
+ * frames it keeps from the stored file; Claude isn't asked anything.
+ */
+export function makeStoryboards(ids: string[]) {
+  for (const id of ids) {
+    const item = useLibrary.getState().items[id];
+    if (!item || !needsStory(item) || controllers.has(id)) continue;
+    setJob(id, { stage: "queued" });
+    queue.push(async () => {
+      const ac = new AbortController();
+      controllers.set(id, ac);
+      try {
+        setJob(id, { stage: "reading", note: "Making the hover preview" });
+        const src = fileUrl(item.file.path);
+        const duration = item.duration ?? (await probe(src)).duration;
+        const made = await sampleStoryboard(src, duration, ac.signal);
+        const story = await saveStory(id, made);
+        if (story) await updateFootage(id, { story, ...(item.duration ? {} : { duration }), ...(!item.poster && made?.poster ? { poster: made.poster } : {}) });
+        setJob(id, { stage: story ? "done" : "error", note: story ? undefined : "Couldn't make the preview." });
+      } catch (e) {
+        setJob(id, { stage: "error", note: (e as Error).message });
+      } finally {
+        controllers.delete(id);
+        setTimeout(() => useLibrary.getState().jobs[id]?.stage === "done" && clearJob(id), 4000);
+      }
+    });
+  }
+  pump();
+}
+
 export const stopProcessing = (id: string) => controllers.get(id)?.abort();
 export const isProcessingHere = (id: string) => controllers.has(id);
 
-async function processVideo(id: string, src: MediaSource, signal: AbortSignal) {
+async function processVideo(id: string, src: MediaSource, signal: AbortSignal, visualsOnly = false) {
   setJob(id, { stage: "reading" });
   const p = await probe(src);
   const item = useLibrary.getState().items[id];
@@ -277,7 +359,9 @@ async function processVideo(id: string, src: MediaSource, signal: AbortSignal) {
     height: p.height,
     ...(p.recordedAt ? { recordedAt: p.recordedAt } : {}),
     ...(p.location ? { location: p.location } : {}),
-    steps: { visuals: p.hasVideo ? "running" : "skipped", transcript: p.hasAudio ? "running" : "skipped" },
+    steps: visualsOnly
+      ? { visuals: p.hasVideo ? "running" : "skipped" }
+      : { visuals: p.hasVideo ? "running" : "skipped", transcript: p.hasAudio ? "running" : "skipped" },
   });
   if (p.location && !item?.location?.place) {
     api
@@ -285,10 +369,10 @@ async function processVideo(id: string, src: MediaSource, signal: AbortSignal) {
       .then(({ place }) => updateFootage(id, { location: { ...p.location!, place } }))
       .catch(() => {});
   }
-  setJob(id, { stage: "working", visuals: 0, transcript: 0 });
+  setJob(id, { stage: "working", visuals: 0, ...(visualsOnly ? {} : { transcript: 0 }) });
   await Promise.allSettled([
     p.hasVideo ? runVisuals(id, src, p.duration, signal) : Promise.resolve(),
-    p.hasAudio ? runTranscript(id, src, p.duration, signal) : Promise.resolve(),
+    p.hasAudio && !visualsOnly ? runTranscript(id, src, p.duration, signal) : Promise.resolve(),
   ]);
 }
 
@@ -302,7 +386,7 @@ async function runVisuals(id: string, src: MediaSource, duration: number, signal
   let poster: string | undefined;
   let batches = 0;
   try {
-    await sampleFrames(src, { duration, every, batch: BATCH, signal }, async (frames: Frame[], done, total) => {
+    const sprite = await sampleFrames(src, { duration, every, batch: BATCH, signal }, async (frames: Frame[], done, total) => {
       if (!poster) poster = frames.find((f) => f.t >= duration * 0.1)?.thumb;
       const send = () => api.describe(frames.map((f) => ({ t: f.t, data: f.jpeg })), every, name);
       // One retry: a single flaky request shouldn't sink an hour of footage.
@@ -319,10 +403,12 @@ async function runVisuals(id: string, src: MediaSource, duration: number, signal
     poster ??= thumbs[0];
     await api.saveThumbs(id, thumbs);
     thumbCache.set(id, thumbs);
+    const story = await saveStory(id, sprite);
     await updateFootage(id, {
       shots,
       frameEvery: every,
       ...(poster ? { poster } : {}),
+      ...(story ? { story } : {}),
       steps: { visuals: "done" },
       errors: { visuals: null },
     });

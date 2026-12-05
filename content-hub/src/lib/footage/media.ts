@@ -5,6 +5,8 @@
 // it uploads, or on the stored copy through /api/library/file (Range requests),
 // so any teammate can process or re-process a video without downloading it.
 
+import type { Storyboard } from "./types";
+
 export type MediaSource = File | string;
 
 async function open(src: MediaSource) {
@@ -151,11 +153,11 @@ export async function sampleFrames(
   src: MediaSource,
   opts: { duration: number; every: number; batch: number; signal?: AbortSignal },
   onBatch: (frames: Frame[], done: number, total: number) => Promise<void>,
-) {
+): Promise<StoryResult | null> {
   const { mb, input } = await open(src);
   try {
     const track = await input.getPrimaryVideoTrack();
-    if (!track) return;
+    if (!track) return null;
     if (!(await track.canDecode())) throw new Error("This browser can't decode this video's format.");
     const [dw, dh] = await Promise.all([track.getDisplayWidth(), track.getDisplayHeight()]);
     const size = scaled(dw, dh, 512);
@@ -170,12 +172,20 @@ export async function sampleFrames(
     small.height = thumbSize.height;
     const sctx = small.getContext("2d")!;
 
+    // The hover-scrub grid is drawn from the same decoded frames, so it costs
+    // no extra reading of the file.
+    const picks = spread(times.length);
+    const slot = new Map(picks.map((k, i) => [k, i]));
+    const sprite = picks.length >= 2 ? new Sprite(dw, dh, picks.map((k) => times[k])) : null;
+
     let pending: Frame[] = [];
     let done = 0;
     for await (const wrapped of sink.canvasesAtTimestamps(times)) {
       if (opts.signal?.aborted) throw new DOMException("Stopped", "AbortError");
+      const k = done;
       const t = times[done++];
       if (!wrapped) continue;
+      if (sprite && slot.has(k)) sprite.draw(slot.get(k)!, wrapped.canvas as CanvasImageSource);
       sctx.drawImage(wrapped.canvas as CanvasImageSource, 0, 0, small.width, small.height);
       pending.push({
         t,
@@ -188,6 +198,110 @@ export async function sampleFrames(
       }
     }
     if (pending.length) await onBatch(pending, done, times.length);
+    return sprite ? await sprite.finish() : null;
+  } finally {
+    input.dispose();
+  }
+}
+
+// ---------------------------------------------------------------- hover-scrub storyboards
+
+/** Frames in a storyboard: enough to scrub smoothly, still one small image. */
+export const STORY_MAX = 60;
+/** One frame's long side, in px: sharp on a card in a four-wide grid. */
+const STORY_SIDE = 240;
+const STORY_COLS = 10;
+
+export interface StoryResult {
+  blob: Blob;
+  story: Storyboard;
+  /** A still for the grid, for videos that have none. */
+  poster?: string;
+}
+
+/** Up to `max` indices spread evenly over 0..n-1, first and last included. */
+export function spread(n: number, max = STORY_MAX) {
+  if (n <= max) return Array.from({ length: n }, (_, i) => i);
+  return Array.from({ length: max }, (_, i) => Math.round((i * (n - 1)) / (max - 1)));
+}
+
+/** A JPEG grid of frames, filled slot by slot as frames are decoded. */
+class Sprite {
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private size: { width: number; height: number };
+  private cols: number;
+  constructor(
+    dw: number,
+    dh: number,
+    private times: number[],
+  ) {
+    this.size = scaled(dw, dh, STORY_SIDE);
+    this.cols = Math.min(times.length, STORY_COLS);
+    this.canvas = document.createElement("canvas");
+    this.canvas.width = this.cols * this.size.width;
+    this.canvas.height = Math.ceil(times.length / this.cols) * this.size.height;
+    this.ctx = this.canvas.getContext("2d")!;
+    this.ctx.fillStyle = "#000";
+    this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+  }
+  draw(slot: number, image: CanvasImageSource) {
+    const { width, height } = this.size;
+    this.ctx.drawImage(image, (slot % this.cols) * width, Math.floor(slot / this.cols) * height, width, height);
+  }
+  /** One slot as a small JPEG data URL. */
+  still(slot: number) {
+    const { width, height } = this.size;
+    const c = document.createElement("canvas");
+    const s = scaled(width, height, 192);
+    c.width = s.width;
+    c.height = s.height;
+    const x = (slot % this.cols) * width;
+    const y = Math.floor(slot / this.cols) * height;
+    c.getContext("2d")!.drawImage(this.canvas, x, y, width, height, 0, 0, c.width, c.height);
+    return c.toDataURL("image/jpeg", 0.6);
+  }
+  async finish(): Promise<StoryResult> {
+    return {
+      blob: await canvasToBlob(this.canvas, 0.7),
+      story: {
+        count: this.times.length,
+        cols: this.cols,
+        w: this.size.width,
+        h: this.size.height,
+        times: this.times.map((t) => Number(t.toFixed(2))),
+        v: Date.now(),
+      },
+    };
+  }
+}
+
+/**
+ * A storyboard on its own, for videos added before storyboards existed or
+ * never described (Studio's exports). Decodes only the frames it keeps.
+ */
+export async function sampleStoryboard(src: MediaSource, duration: number, signal?: AbortSignal): Promise<StoryResult | null> {
+  const { mb, input } = await open(src);
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!track) return null;
+    if (!(await track.canDecode())) throw new Error("This browser can't decode this video's format.");
+    const [dw, dh] = await Promise.all([track.getDisplayWidth(), track.getDisplayHeight()]);
+    // At most two frames a second, so a short clip doesn't repeat itself.
+    const n = Math.min(STORY_MAX, Math.max(2, Math.floor(duration * 2)));
+    const first = Math.min(0.5, duration / 4);
+    const last = Math.max(first, duration - 0.25);
+    const times = Array.from({ length: n }, (_, i) => Number((first + ((last - first) * i) / (n - 1)).toFixed(2)));
+    const sprite = new Sprite(dw, dh, times);
+    const size = scaled(dw, dh, STORY_SIDE);
+    const sink = new mb.CanvasSink(track, { ...size, fit: "contain", poolSize: 2 });
+    let i = 0;
+    for await (const wrapped of sink.canvasesAtTimestamps(times)) {
+      if (signal?.aborted) throw new DOMException("Stopped", "AbortError");
+      if (wrapped) sprite.draw(i, wrapped.canvas as CanvasImageSource);
+      i++;
+    }
+    return { ...(await sprite.finish()), poster: sprite.still(Math.floor(n * 0.1)) };
   } finally {
     input.dispose();
   }

@@ -1,4 +1,5 @@
 import { failure, structured } from "@/lib/footage/claude";
+import { aboutBlock, readSettings } from "@/lib/footage/settings";
 import type { FootageShot } from "@/lib/footage/types";
 
 // Frames sampled from one video go to Claude, which groups them into shots and
@@ -14,7 +15,9 @@ You get frames sampled from ONE video, in order, each labelled with its index an
 - landmarks, city or venue only when clearly identifiable from what's visible
 - brands and logos, and any readable on-screen text
 
-tags: 5 to 15 lowercase search terms, singular nouns or short phrases ("dog", "golden retriever", "tesla model 3", "beach", "sunset", "talking to camera").`;
+tags: 5 to 15 lowercase search terms for what is visibly there, singular nouns or short phrases ("dog", "golden retriever", "tesla model 3", "beach", "sunset", "talking to camera", "wheelchair").
+
+themes: 2 to 6 lowercase topics the shot could be used for in the creator's videos, so an editor searching an idea finds it ("recovery", "physical therapy", "home life", "morning routine", "driving", "family", "business", "gym"). Read them from what's visible plus what the creator has told you about themselves. Only themes the shot genuinely fits; never guess who a person is from their face.`;
 
 const SCHEMA = {
   type: "object",
@@ -26,12 +29,13 @@ const SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["first", "last", "description", "tags", "on_screen_text"],
+        required: ["first", "last", "description", "tags", "themes", "on_screen_text"],
         properties: {
           first: { type: "integer", description: "Index of the shot's first frame" },
           last: { type: "integer", description: "Index of the shot's last frame" },
           description: { type: "string" },
           tags: { type: "array", items: { type: "string" } },
+          themes: { type: "array", items: { type: "string" } },
           on_screen_text: { type: "string" },
         },
       },
@@ -60,8 +64,9 @@ export async function POST(req: Request) {
   content.push({ type: "text", text: `Group frames 0 to ${frames.length - 1} into shots and describe each.` });
 
   try {
-    const out = await structured<{ shots: { first: number; last: number; description: string; tags: string[]; on_screen_text: string }[] }>({
-      system: SYSTEM,
+    const { about } = await readSettings();
+    const out = await structured<{ shots: { first: number; last: number; description: string; tags: string[]; themes?: string[]; on_screen_text: string }[] }>({
+      system: SYSTEM + aboutBlock(about),
       content,
       schema: SCHEMA,
     });
@@ -75,6 +80,7 @@ export async function POST(req: Request) {
           end: frames[last].t + every,
           description: s.description.trim(),
           tags: [...new Set(s.tags.map((t) => t.toLowerCase().trim()).filter(Boolean))].slice(0, 20),
+          themes: [...new Set((s.themes ?? []).map((t) => t.toLowerCase().trim()).filter(Boolean))].slice(0, 8),
           ...(s.on_screen_text.trim() ? { onScreenText: s.on_screen_text.trim() } : {}),
         };
       })

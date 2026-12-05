@@ -1,6 +1,6 @@
 "use client";
 
-import type { Footage, FootagePatch, FootageShot, FootageThumbs } from "./types";
+import type { Footage, FootagePatch, FootageShot, FootageThumbs, LibrarySettings } from "./types";
 
 async function json<T>(res: Response): Promise<T> {
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
@@ -11,25 +11,48 @@ async function json<T>(res: Response): Promise<T> {
 const send = (url: string, method: string, body: unknown) =>
   fetch(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
-export const fileUrl = (path: string) => `/api/library/file?path=${encodeURIComponent(path)}`;
+// The library is read through the hub's own routes, or, on a clipper's page,
+// through read-only copies of them that check the key in their link and only
+// show the folders they were given (/api/clip/library).
+let mode: { base: string; key?: string } = { base: "/api/library" };
+
+/** Switches this page to a clipper's read-only view of the library. */
+export function setClipperMode(key: string) {
+  mode = { base: "/api/clip/library", key };
+}
+export const clipperMode = () => !!mode.key;
+
+const route = (path: string) => {
+  const url = `${mode.base}${path}`;
+  // In the link, not a header: a <video> or <img> can't send headers.
+  return mode.key ? `${url}${url.includes("?") ? "&" : "?"}k=${encodeURIComponent(mode.key)}` : url;
+};
+
+export const fileUrl = (path: string) => route(`/file?path=${encodeURIComponent(path)}`);
+/** A video's hover-scrub frames; `v` changes when they're remade, so the browser can keep them. */
+export const storyUrl = (id: string, v: number) => route(`/story?id=${id}&v=${v}`);
 
 export const api = {
   catalog: () =>
-    fetch("/api/library", { cache: "no-store" }).then((r) =>
-      json<{ storage: "blob" | "local"; folders: string[]; items: { id: string; updatedAt: number }[] }>(r),
+    fetch(route(""), { cache: "no-store" }).then((r) =>
+      json<{ storage: "blob" | "local"; folders: string[]; items: { id: string; updatedAt: number }[]; access?: string }>(r),
     ),
-  items: (ids: string[]) => send("/api/library/items", "POST", { ids }).then((r) => json<{ items: Footage[] }>(r)),
+  items: (ids: string[]) => send(route("/items"), "POST", { ids }).then((r) => json<{ items: Footage[]; hidden?: string[] }>(r)),
   create: (item: Footage) => send("/api/library/item", "POST", item).then((r) => json<{ item: Footage }>(r)),
   patch: (id: string, patch: FootagePatch) =>
     send("/api/library/item", "PATCH", { id, patch }).then((r) => json<{ item: Footage }>(r)),
   remove: (id: string) => fetch(`/api/library/item?id=${id}`, { method: "DELETE" }).then((r) => json<{ ok: true }>(r)),
-  thumbs: (id: string) => fetch(`/api/library/thumbs?id=${id}`).then((r) => json<{ thumbs: FootageThumbs }>(r)),
+  thumbs: (id: string) => fetch(route(`/thumbs?id=${id}`)).then((r) => json<{ thumbs: FootageThumbs }>(r)),
+  saveStory: (id: string, jpeg: Blob) =>
+    fetch(`/api/library/story?id=${id}`, { method: "PUT", headers: { "Content-Type": "image/jpeg" }, body: jpeg }).then((r) => json<{ ok: true }>(r)),
+  settings: () => fetch("/api/library/settings", { cache: "no-store" }).then((r) => json<{ settings: LibrarySettings }>(r)),
+  saveSettings: (about: string) => send("/api/library/settings", "PUT", { about }).then((r) => json<{ settings: LibrarySettings }>(r)),
   saveThumbs: (id: string, thumbs: FootageThumbs) =>
     send(`/api/library/thumbs?id=${id}`, "PUT", thumbs).then((r) => json<{ ok: true }>(r)),
   saveFolders: (folders: string[]) => send("/api/library/folders", "PUT", { folders }).then((r) => json<{ folders: string[] }>(r)),
   describe: (frames: { t: number; data: string }[], every: number, name: string) =>
     send("/api/library/describe", "POST", { frames, every, name }).then((r) => json<{ shots: FootageShot[] }>(r)),
-  expand: (q: string) => send("/api/library/expand", "POST", { q }).then((r) => json<{ terms: string[] }>(r)),
+  expand: (q: string) => send(route("/expand"), "POST", { q }).then((r) => json<{ terms: string[] }>(r)),
   place: (lat: number, lon: number) => fetch(`/api/library/place?lat=${lat}&lon=${lon}`).then((r) => json<{ place: string }>(r)),
 };
 

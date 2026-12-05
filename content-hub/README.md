@@ -119,7 +119,27 @@ file uploads (keep the tab open until it says Searchable):
 - **Where and when:** read from the file's own GPS and date tags (iPhone and
   most Android phones), and the place named ("Fort Lauderdale, Florida").
 - **Smart search** asks Claude for other ways the search might have been said
-  ("a million a month" for "$1 million month").
+  ("a million a month" for "$1 million month"), and for what a topic looks
+  like on screen ("recovery" also searches wheelchair, physical therapy,
+  hospital).
+- **Themes:** besides what's in a shot, Claude says what it's *about*
+  ("recovery", "home life", "car content"), using **Teach Claude about you**
+  (the button on the Footage page): a note about the creator, stored once
+  for the library (`footage/settings.json`), read every time a video is
+  labelled and every time someone searches. The clipping team never sees it.
+  Videos labelled before the note get themes with **Label again** (one
+  video, in its detail) or **Label all N again** (in the note); transcripts
+  are kept.
+
+**Hover to scrub:** moving the pointer across a video's card plays through
+it (on a phone, drag a finger along it), with the time and what's on screen
+there; clicking opens the video at that moment. Each video has a
+storyboard, one small JPEG of up to 60 frames (`footage/story/<id>.jpg`, 240px,
+made from the frames already decoded for the labels, so nothing is read
+twice), fetched on first hover and cached for good (its link carries a
+version). Videos uploaded before storyboards existed scrub through their
+shot thumbnails until **Make previews** (the banner on the Footage page)
+reads them once more. Code: `src/components/library/Scrub.tsx`.
 
 Videos live in a private Vercel Blob store (`content-hub-footage`) and only
 reach a browser through the signed-in hub (`/api/library/file`, with Range
@@ -129,6 +149,26 @@ development) everything goes to `.footage-dev/` on disk instead. Any
 teammate can re-run processing on a stored video ("Process now"/"Process
 again"), reading it from storage. Code: `src/lib/footage/`,
 `src/app/api/library/`, `src/app/library/`.
+
+**The clipping team's footage** (`/clip/footage#k=…`, no hub password): in a
+clipper's dialog on Clipping › Clippers, **Footage library** gives them none,
+all of it, or chosen folders (and their sub-folders), and shows the link to
+send. They get the same search, smart search and hover scrub, watch in full
+quality and **Download original**, read-only: no folder, tag or note editing,
+no processing, no About note, and GPS reduced to the city. Every call goes
+through `/api/clip/library/*`, which checks the key and the folder on each
+request (a video outside their folders is a 404, its file included), so
+taking access away works within about 20 seconds. A **Raw footage** card on
+their `/clip` page links to it. Code: `src/app/clip/footage/`,
+`src/app/api/clip/library/`, `clipServer.footageFor`.
+
+**At scale:** storage on Vercel Blob is about $0.023 per GB a month (5 TB is
+roughly $115 a month), and every byte watched or downloaded passes through
+the hub's functions and is billed as data transfer. The catalog loads every
+video's record into the browser and searches there; that's fine into the
+low thousands of videos, and search should move to the server before tens
+of thousands. Chrome on some computers can't play HEVC (iPhone "High
+Efficiency") video; Safari can.
 
 ## Studio
 
@@ -310,7 +350,9 @@ accounts and get paid only for real views from the United States.
 clips to post, their accounts, their posts and earnings, and a leaderboard.
 Copy the link from the Clippers tab and send it to them; **New link** cuts
 off the old one, and removing a clipper turns their link off. A clipper's
-link opens only their own records, never the rest of the hub.
+link opens only their own records, never the rest of the hub. A clipper
+can also be given the raw footage library, all of it or chosen folders
+(see Footage library above).
 
 **Drops** send a clip to every clipper at once: a video from the footage
 library (exports first), hooks and captions (Claude writes caption variants),

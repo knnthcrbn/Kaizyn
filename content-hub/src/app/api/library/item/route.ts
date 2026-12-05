@@ -39,11 +39,11 @@ export async function PATCH(req: Request) {
   return Response.json({ item: next });
 }
 
-/** Deletes a video: the file, its record and its thumbnails. */
+/** Deletes a video: the file, its record, its thumbnails and its storyboard. */
 export async function DELETE(req: Request) {
   const id = new URL(req.url).searchParams.get("id");
   if (!validId(id)) return Response.json({ error: "Bad id" }, { status: 400 });
   const current = await readJSON<Footage>(PATHS.meta(id));
-  await remove([PATHS.meta(id), PATHS.thumbs(id), ...(current?.file.path ? [current.file.path] : [])]);
+  await remove([PATHS.meta(id), PATHS.thumbs(id), ...(current?.story ? [PATHS.story(id)] : []), ...(current?.file.path ? [current.file.path] : [])]);
   return Response.json({ ok: true });
 }

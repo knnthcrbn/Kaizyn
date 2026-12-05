@@ -23,7 +23,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const openItem = useHub((s) => s.openItem);
   // The sign-in screen and the clipper portal stand alone, outside the hub
   // (no sidebar, no Claude, no syncing the hub into a clipper's browser).
-  const onLogin = pathname === "/login" || pathname === "/clip";
+  const onLogin = pathname === "/login" || pathname === "/clip" || pathname.startsWith("/clip/");
   const onChat = pathname === "/chat";
   const onLoginRef = useRef(onLogin);
   const onChatRef = useRef(onChat);

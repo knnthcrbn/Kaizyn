@@ -3,26 +3,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
   ChevronRight,
-  Eye,
   Folder,
   FolderInput,
   FolderPlus,
   Layers,
   LoaderCircle,
-  MapPin,
-  MessageSquareQuote,
   Pencil,
-  Search,
   Sparkles,
   Trash2,
   Upload,
-  X,
 } from "lucide-react";
 import { Button, cx, PageHeader } from "@/components/ui";
 import { Detail } from "@/components/library/Detail";
 import { pickedFromDrop, pickedFromInput, type Picked } from "@/components/library/drop";
-import { formatDate, MomentThumb, Poster, statusOf } from "@/components/library/shared";
-import { api } from "@/lib/footage/api";
+import { AboutDialog } from "@/components/library/AboutDialog";
+import { Results } from "@/components/library/Results";
+import { ScrubPoster } from "@/components/library/Scrub";
+import { SearchBar, useFootageSearch } from "@/components/library/SearchBar";
+import { formatDate, statusOf } from "@/components/library/shared";
 import {
   addFolder,
   addVideos,
@@ -30,20 +28,16 @@ import {
   deleteFolder,
   isVideoFile,
   loadLibrary,
+  makeStoryboards,
+  needsStory,
   renameFolder,
   updateFootage,
   useLibrary,
 } from "@/lib/footage/library";
-import { highlight, search, timecode, type HitKind } from "@/lib/footage/search";
+import { timecode } from "@/lib/footage/search";
 import type { Footage } from "@/lib/footage/types";
 import { IN_CLAUDE } from "@/lib/platform";
 
-const KINDS: { id: HitKind; label: string; icon: typeof Eye }[] = [
-  { id: "said", label: "Said", icon: MessageSquareQuote },
-  { id: "shown", label: "Shown", icon: Eye },
-  { id: "place", label: "Place", icon: MapPin },
-  { id: "file", label: "Names & tags", icon: Layers },
-];
 
 export default function LibraryPage() {
   if (IN_CLAUDE) {
@@ -66,12 +60,10 @@ function Library() {
   const folders = useMemo(() => allFolders({ folders: savedFolders, items: itemsMap }), [savedFolders, itemsMap]);
 
   const [folder, setFolder] = useState("");
-  const [q, setQ] = useState("");
-  const [kinds, setKinds] = useState<Set<HitKind>>(new Set(["said", "shown", "place", "file"]));
-  const [smart, setSmart] = useState(true);
-  const [expanded, setExpanded] = useState<{ q: string; terms: string[] } | null>(null);
-  const [expanding, setExpanding] = useState(false);
+  const find = useFootageSearch(items, folder);
+  const { query, terms, results } = find;
   const [open, setOpen] = useState<{ id: string; at?: number } | null>(null);
+  const [teaching, setTeaching] = useState(false);
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
@@ -85,32 +77,6 @@ function Library() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (v) setOpen({ id: v, at: Number(params.get("t")) || undefined });
   }, []);
-
-  // Wider terms from Claude, a moment after typing stops.
-  const query = q.trim();
-  useEffect(() => {
-    if (!smart || query.length < 2 || expanded?.q === query) return;
-    const timer = setTimeout(() => {
-      setExpanding(true);
-      api
-        .expand(query)
-        .then(({ terms }) => setExpanded({ q: query, terms }))
-        .catch(() => setExpanded({ q: query, terms: [query] }))
-        .finally(() => setExpanding(false));
-    }, 500);
-    return () => clearTimeout(timer);
-  }, [query, smart, expanded?.q]);
-
-  const terms = useMemo(() => {
-    if (!query) return [];
-    if (smart && expanded?.q === query) return [query, ...expanded.terms.filter((t) => t !== query.toLowerCase())];
-    return [query];
-  }, [query, smart, expanded]);
-
-  const results = useMemo(
-    () => (terms.length ? search(items, terms, { kinds, folder }) : []),
-    [items, terms, kinds, folder],
-  );
 
   const add = useCallback(
     async (picked: Picked[]) => {
@@ -139,6 +105,8 @@ function Library() {
   const inFolder = folder ? items.filter((i) => i.folder === folder) : items;
   const subfolders = folders.filter((f) => (folder ? f.startsWith(`${folder}/`) : true) && f.split("/").length === (folder ? folder.split("/").length + 1 : 1));
   const busy = Object.values(jobs).filter((j) => j.stage !== "done" && j.stage !== "error").length;
+  // Videos that can't be scrubbed on hover yet: added before previews existed, or Studio's exports.
+  const noPreview = loaded ? items.filter((i) => needsStory(i) && !jobs[i.id]) : [];
 
   return (
     <div
@@ -157,6 +125,9 @@ function Library() {
         description="Every raw video in one place, searchable by what's said and what's on screen. Drop videos or whole folders anywhere on this page."
         actions={
           <>
+            <Button variant="ghost" onClick={() => setTeaching(true)} title="What Claude should know about you when it labels your footage" data-library-about>
+              <Sparkles className="size-3.5" /> Teach Claude about you
+            </Button>
             <Button onClick={() => folderInput.current?.click()}>
               <FolderInput className="size-3.5" /> Upload a folder
             </Button>
@@ -193,67 +164,7 @@ function Library() {
         <FolderRail current={folder} folders={folders} items={items} onPick={setFolder} />
 
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 rounded-xl border border-line-strong bg-surface px-3 transition-colors focus-within:border-white/25">
-            <Search className="size-4 shrink-0 text-faint" />
-            <input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder='Search what was said or shown: "Tesla", "$1 million a month", "Fort Lauderdale"'
-              className="h-11 min-w-0 flex-1 bg-transparent text-base text-ink placeholder:text-ghost focus:outline-none sm:text-[14px]"
-            />
-            {expanding && <LoaderCircle className="size-4 shrink-0 animate-spin text-faint" />}
-            {q && (
-              <button onClick={() => setQ("")} className="rounded p-1 text-faint hover:text-ink" aria-label="Clear">
-                <X className="size-4" />
-              </button>
-            )}
-          </div>
-
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            {KINDS.map((k) => {
-              const on = kinds.has(k.id);
-              return (
-                <button
-                  key={k.id}
-                  onClick={() =>
-                    setKinds((prev) => {
-                      const next = new Set(prev);
-                      if (on && next.size > 1) next.delete(k.id);
-                      else next.add(k.id);
-                      return next;
-                    })
-                  }
-                  className={cx(
-                    "inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors",
-                    on ? "border-line-strong bg-surface-3 text-ink" : "border-line text-faint hover:text-muted",
-                  )}
-                >
-                  <k.icon className="size-3.5" /> {k.label}
-                </button>
-              );
-            })}
-            <button
-              onClick={() => setSmart((v) => !v)}
-              title="Claude widens the search: 'a million a month' also finds '$1M/month'"
-              className={cx(
-                "inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors",
-                smart ? "border-brand/30 bg-brand/10 text-brand" : "border-line text-faint hover:text-muted",
-              )}
-            >
-              <Sparkles className="size-3.5" /> Smart search
-            </button>
-            {folder && query && <span className="text-xs text-faint">in {folder}</span>}
-          </div>
-          {smart && expanded?.q === query && terms.length > 1 && (
-            <p className="mt-2 text-xs text-faint">
-              Also searching: {terms.slice(1).map((t, i) => (
-                <span key={t}>
-                  {i > 0 && ", "}
-                  <span className="text-muted">{t}</span>
-                </span>
-              ))}
-            </p>
-          )}
+          <SearchBar s={find} folder={folder} />
 
           {error && <p className="mt-4 text-[13px] text-critical-text">Couldn&apos;t load the library: {error}</p>}
 
@@ -265,6 +176,15 @@ function Library() {
                 {busy > 0 && (
                   <p className="mb-3 flex items-center gap-2 text-xs text-muted">
                     <LoaderCircle className="size-3.5 animate-spin" /> Working on {busy} video{busy === 1 ? "" : "s"}. Keep this tab open until they finish.
+                  </p>
+                )}
+                {noPreview.length > 0 && (
+                  <p className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-faint" data-library-previews>
+                    {noPreview.length} video{noPreview.length === 1 ? " doesn't" : "s don't"} play on hover yet.
+                    <button onClick={() => makeStoryboards(noPreview.map((i) => i.id))} className="text-muted underline-offset-2 hover:text-ink hover:underline" data-library-make-previews>
+                      Make previews
+                    </button>
+                    <span className="text-ghost">Reads a few frames of each; keep this tab open.</span>
                   </p>
                 )}
                 {subfolders.length > 0 && (
@@ -286,7 +206,7 @@ function Library() {
                 ) : inFolder.length ? (
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
                     {inFolder.map((i) => (
-                      <Card key={i.id} item={i} onOpen={() => setOpen({ id: i.id })} />
+                      <Card key={i.id} item={i} onOpen={(at) => setOpen({ id: i.id, at })} />
                     ))}
                   </div>
                 ) : (
@@ -317,6 +237,8 @@ function Library() {
           </div>
         </div>
       )}
+
+      {teaching && <AboutDialog onClose={() => setTeaching(false)} />}
 
       {open && useLibrary.getState().items[open.id] && (
         <Detail
@@ -490,13 +412,15 @@ function FolderRail({
   );
 }
 
-function Card({ item, onOpen }: { item: Footage; onOpen: () => void }) {
+function Card({ item, onOpen }: { item: Footage; onOpen: (at?: number) => void }) {
   const job = useLibrary((s) => s.jobs[item.id]);
   const status = statusOf(item, job);
   const portrait = (item.height ?? 0) > (item.width ?? 1);
+  // Clicking while scrubbing opens the video at that moment.
+  const scrubAt = useRef<number | null>(null);
   return (
     <button
-      onClick={onOpen}
+      onClick={() => onOpen(scrubAt.current ?? undefined)}
       draggable
       onDragStart={(e) => {
         e.dataTransfer.setData("text/footage-id", item.id);
@@ -504,8 +428,7 @@ function Card({ item, onOpen }: { item: Footage; onOpen: () => void }) {
       }}
       className="group overflow-hidden rounded-xl border border-line bg-surface text-left transition-colors hover:border-line-strong"
     >
-      <div className="relative">
-        <Poster src={item.poster} className={cx("w-full", portrait ? "aspect-[4/5]" : "aspect-video")} />
+      <ScrubPoster item={item} className={cx("w-full", portrait ? "aspect-[4/5]" : "aspect-video")} onScrub={(t) => (scrubAt.current = t)}>
         {item.duration ? (
           <span className="absolute bottom-1.5 right-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] text-white">
             {timecode(item.duration)}
@@ -530,7 +453,7 @@ function Card({ item, onOpen }: { item: Footage; onOpen: () => void }) {
             )}
           </div>
         )}
-      </div>
+      </ScrubPoster>
       <div className="px-2.5 py-2">
         <div className="truncate text-[13px] font-medium text-ink">{item.name}</div>
         <div className="mt-0.5 truncate text-[11px] text-faint">
@@ -538,84 +461,5 @@ function Card({ item, onOpen }: { item: Footage; onOpen: () => void }) {
         </div>
       </div>
     </button>
-  );
-}
-
-function Results({
-  results,
-  onOpen,
-}: {
-  results: ReturnType<typeof search>;
-  onOpen: (id: string, at?: number) => void;
-}) {
-  if (!results.length) {
-    return (
-      <p className="rounded-xl border border-line bg-surface px-4 py-10 text-center text-[13px] text-faint">
-        Nothing matches yet. Try another word, or turn on Smart search.
-      </p>
-    );
-  }
-  const moments = results.reduce((n, r) => n + r.hits.length, 0);
-  return (
-    <div>
-      <p className="mb-3 text-xs text-faint">
-        {moments} moment{moments === 1 ? "" : "s"} in {results.length} video{results.length === 1 ? "" : "s"}
-      </p>
-      <div className="space-y-4">
-        {results.map(({ item, hits }) => (
-          <section key={item.id} className="overflow-hidden rounded-xl border border-line bg-surface">
-            <button onClick={() => onOpen(item.id)} className="flex w-full items-center gap-3 border-b border-line px-3 py-2 text-left hover:bg-surface-2">
-              <Poster src={item.poster} className="h-9 w-14 rounded" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[13px] font-medium text-ink">{item.name}</span>
-                <span className="block truncate text-[11px] text-faint">
-                  {[item.folder || "Top level", item.duration ? timecode(item.duration) : "", item.location?.place].filter(Boolean).join(" · ")}
-                </span>
-              </span>
-              <span className="text-[11px] text-faint">
-                {hits.length} moment{hits.length === 1 ? "" : "s"}
-              </span>
-            </button>
-            <ul className="divide-y divide-line">
-              {hits.slice(0, 8).map((h, i) => {
-                const K = KINDS.find((k) => k.id === h.kind)!;
-                return (
-                  <li key={i}>
-                    <button onClick={() => onOpen(item.id, h.kind === "said" || h.kind === "shown" ? h.start : undefined)} className="flex w-full items-start gap-3 px-3 py-2.5 text-left hover:bg-surface-2">
-                      <MomentThumb item={item} at={h.start} shot={h.shot} className="h-12 w-20 rounded" />
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-2 text-[11px] text-faint">
-                          <K.icon className="size-3" />
-                          {K.label}
-                          {(h.kind === "said" || h.kind === "shown") && <span className="font-mono text-muted">{timecode(h.start)}</span>}
-                        </span>
-                        <span className="mt-0.5 line-clamp-2 block text-[13px] leading-relaxed text-muted">
-                          {highlight(h.text, h.terms).map((p, k) =>
-                            p.hit ? (
-                              <mark key={k} className="rounded bg-warning/25 px-0.5 text-ink">
-                                {p.text}
-                              </mark>
-                            ) : (
-                              <span key={k}>{p.text}</span>
-                            ),
-                          )}
-                        </span>
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-              {hits.length > 8 && (
-                <li>
-                  <button onClick={() => onOpen(item.id)} className="w-full px-3 py-2 text-left text-xs text-faint hover:bg-surface-2 hover:text-ink">
-                    {hits.length - 8} more in this video
-                  </button>
-                </li>
-              )}
-            </ul>
-          </section>
-        ))}
-      </div>
-    </div>
   );
 }

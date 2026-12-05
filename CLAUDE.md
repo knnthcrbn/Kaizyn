@@ -109,6 +109,15 @@ Offer it first for new landing pages, recoloured for the brand.
   proofs are private under `clipping/proof/`. The hub never creates social
   accounts (both platforms ban bulk-made ones); next is the platforms' own
   APIs in place of screenshots. Test with the mock on ANTHROPIC_BASE_URL.
+  Footage, 5 Dec 2026: hover scrub plays a storyboard sprite
+  (`footage/story/<id>.jpg`, made from the frames the labels already decode,
+  `media.ts` `Sprite`; `ScrubPoster`); shots carry `themes` from the About
+  note (`footage/settings.json`, `aboutBlock`, never shown to clippers);
+  smart search widens topics into what's on screen (`lib/footage/expand.ts`).
+  `Clipper.footage` (`{folders: []}` = all, unset = none) opens
+  `/clip/footage#k=` read-only through `/api/clip/library/*`
+  (`clipServer.footageFor` checks the key and folder per request, GPS cut to
+  the city); `setClipperMode(key)` points the library client there.
   If the stored hub is wiped, browsers that
   synced before put everything back (the hub's `rev` going backwards, or no
   stored file, is the signal).

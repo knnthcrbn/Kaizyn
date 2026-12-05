@@ -35,7 +35,11 @@ export async function writeJSON(p: string, data: unknown) {
   const body = JSON.stringify(data);
   if (STORAGE === "local") {
     await fs.mkdir(path.dirname(local(p)), { recursive: true });
-    await fs.writeFile(local(p), body);
+    // Write then rename: two saves of one record at once (an upload finishing
+    // while its labels land) otherwise interleave into broken JSON on disk.
+    const tmp = `${local(p)}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+    await fs.writeFile(tmp, body);
+    await fs.rename(tmp, local(p));
     return;
   }
   await put(p, body, {
@@ -131,13 +135,15 @@ export async function listPrefix(prefix: string): Promise<{ path: string; update
   if (STORAGE === "local") {
     const dir = local(prefix.replace(/\/$/, ""));
     try {
-      const names = await fs.readdir(dir);
-      return Promise.all(
+      // Half-written files (see writeJSON) aren't records yet.
+      const names = (await fs.readdir(dir)).filter((n) => !n.endsWith(".tmp"));
+      const found = await Promise.all(
         names.map(async (n) => {
-          const st = await fs.stat(path.join(dir, n));
-          return { path: `${prefix.replace(/\/$/, "")}/${n}`, updatedAt: st.mtimeMs, size: st.size };
+          const st = await fs.stat(path.join(dir, n)).catch(() => null);
+          return st && { path: `${prefix.replace(/\/$/, "")}/${n}`, updatedAt: st.mtimeMs, size: st.size };
         }),
       );
+      return found.filter((x) => x !== null);
     } catch {
       return [];
     }
@@ -221,6 +227,17 @@ export async function serveFile(p: string, requested: string | null, contentType
   if (length) headers["Content-Length"] = length;
   if (contentRange) headers["Content-Range"] = contentRange;
   return new Response(res.stream, { status: contentRange ? 206 : 200, headers });
+}
+
+/** A video's storyboard; its link carries a version, so the browser may keep it for good. */
+export async function serveStory(id: string) {
+  try {
+    const res = await serveFile(`footage/story/${id}.jpg`, null, "image/jpeg");
+    if (res.ok) res.headers.set("Cache-Control", "private, max-age=31536000, immutable");
+    return res;
+  } catch {
+    return new Response("Not found", { status: 404 });
+  }
 }
 
 function parseRange(range: string | null, size: number): [number, number] | null | "invalid" {

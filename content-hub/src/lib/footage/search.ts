@@ -1,5 +1,5 @@
 // Searching the footage library: what was said (transcript lines), what was
-// shown (shot descriptions, tags, on-screen text), where (place) and what it's
+// shown (shot descriptions, tags, themes, on-screen text), where (place) and what it's
 // called (name, folder, tags). Runs in the browser over the loaded records, so
 // it's instant; Claude only helps by widening the terms (see /api/library/expand).
 import type { Footage } from "./types";
@@ -78,8 +78,12 @@ export function search(items: Footage[], terms: string[], filters: SearchFilters
     }
     if (filters.kinds.has("shown")) {
       (item.shots ?? []).forEach((s, i) => {
-        const t = match([s.description, s.tags.join(" "), s.onScreenText ?? ""].join(" "));
-        if (t.length) hits.push({ kind: "shown", start: s.start, end: s.end, text: s.description, shot: i, terms: t });
+        const t = match([s.description, s.tags.join(" "), (s.themes ?? []).join(" "), s.onScreenText ?? ""].join(" "));
+        if (!t.length) return;
+        // A theme that matched is shown with the description, so "recovery" says why a wheelchair shot came up.
+        const themes = (s.themes ?? []).filter((th) => match(th).length);
+        const text = themes.length ? `${s.description} · ${themes.join(", ")}` : s.description;
+        hits.push({ kind: "shown", start: s.start, end: s.end, text, shot: i, terms: t });
       });
     }
     if (!hits.length) continue;

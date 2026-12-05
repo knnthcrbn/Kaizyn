@@ -36,7 +36,12 @@ import { useHub } from "@/lib/store";
 import { Button, ConfirmAction, cx, inputCls, selectCls, Tabs } from "../ui";
 import { formatBytes, formatDate, statusOf, useThumbs } from "./shared";
 
-export function Detail({ id, at, terms, onClose }: { id: string; at?: number; terms: string[]; onClose: () => void }) {
+/**
+ * One video: the player, what's said and shown, and its details. `readOnly`
+ * is the clipping team's view: watch, jump around, download the original;
+ * nothing to rename, move, re-process or delete.
+ */
+export function Detail({ id, at, terms, onClose, readOnly = false }: { id: string; at?: number; terms: string[]; onClose: () => void; readOnly?: boolean }) {
   const item = useLibrary((s) => s.items[id]);
   const job = useLibrary((s) => s.jobs[id]);
   const savedFolders = useLibrary((s) => s.folders);
@@ -111,17 +116,23 @@ export function Detail({ id, at, terms, onClose }: { id: string; at?: number; te
         onClick={(e) => e.stopPropagation()}
       >
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-4">
-          <input
-            key={item.name}
-            defaultValue={item.name}
-            onBlur={(e) => e.target.value.trim() && e.target.value !== item.name && void updateFootage(id, { name: e.target.value.trim() })}
-            onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-            className="min-w-0 flex-1 truncate bg-transparent text-[14px] font-medium text-ink focus:outline-none"
-            aria-label="Name"
-          />
+          {readOnly ? (
+            <h2 className="min-w-0 flex-1 truncate text-[14px] font-medium text-ink" data-detail-name>
+              {item.name}
+            </h2>
+          ) : (
+            <input
+              key={item.name}
+              defaultValue={item.name}
+              onBlur={(e) => e.target.value.trim() && e.target.value !== item.name && void updateFootage(id, { name: e.target.value.trim() })}
+              onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+              className="min-w-0 flex-1 truncate bg-transparent text-[14px] font-medium text-ink focus:outline-none"
+              aria-label="Name"
+            />
+          )}
           <span
             className={cx(
-              "hidden text-xs sm:inline",
+              readOnly ? "hidden" : "hidden text-xs sm:inline",
               status.tone === "error" ? "text-critical-text" : status.tone === "ready" ? "text-good-text" : "text-faint",
             )}
           >
@@ -155,12 +166,16 @@ export function Detail({ id, at, terms, onClose }: { id: string; at?: number; te
 
             <div className="flex flex-wrap items-center gap-1.5 border-b border-line px-3 py-2">
               <span className="mr-1 font-mono text-xs text-muted">{timecode(now)}</span>
-              <Button size="sm" variant="ghost" onClick={copyLink}>
-                {copied ? <Check className="size-3.5" /> : <Link2 className="size-3.5" />} {copied ? "Copied" : "Link to this moment"}
-              </Button>
-              <AddToCard name={item.name} at={now} />
-              {item.uploaded && <AddToEdit item={item} at={now} />}
-              {canRepurpose(item) && (
+              {!readOnly && (
+                <>
+                  <Button size="sm" variant="ghost" onClick={copyLink}>
+                    {copied ? <Check className="size-3.5" /> : <Link2 className="size-3.5" />} {copied ? "Copied" : "Link to this moment"}
+                  </Button>
+                  <AddToCard name={item.name} at={now} />
+                  {item.uploaded && <AddToEdit item={item} at={now} />}
+                </>
+              )}
+              {!readOnly && canRepurpose(item) && (
                 <Link
                   href={repurposeUrl(item.id)}
                   className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-brand hover:bg-brand/10"
@@ -188,8 +203,9 @@ export function Detail({ id, at, terms, onClose }: { id: string; at?: number; te
                     }
                   }}
                   className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted hover:bg-surface-2 hover:text-ink"
+                  data-detail-download
                 >
-                  <Download className="size-3.5" /> {saving != null ? `Saving ${Math.round(saving)}%` : "Original"}
+                  <Download className="size-3.5" /> {saving != null ? `Saving ${Math.round(saving)}%` : readOnly ? "Download original" : "Original"}
                 </a>
               )}
             </div>
@@ -198,18 +214,22 @@ export function Detail({ id, at, terms, onClose }: { id: string; at?: number; te
               <dl className="grid grid-cols-[88px_1fr] gap-x-3 gap-y-2">
                 <dt className="text-faint">Folder</dt>
                 <dd>
-                  <select
-                    value={item.folder}
-                    onChange={(e) => void updateFootage(id, { folder: e.target.value })}
-                    className={cx(selectCls, "h-8 w-full max-w-xs")}
-                  >
-                    <option value="">Top level</option>
-                    {folders.map((f) => (
-                      <option key={f} value={f}>
-                        {f}
-                      </option>
-                    ))}
-                  </select>
+                  {readOnly ? (
+                    <span className="text-muted">{item.folder || "Top level"}</span>
+                  ) : (
+                    <select
+                      value={item.folder}
+                      onChange={(e) => void updateFootage(id, { folder: e.target.value })}
+                      className={cx(selectCls, "h-8 w-full max-w-xs")}
+                    >
+                      <option value="">Top level</option>
+                      {folders.map((f) => (
+                        <option key={f} value={f}>
+                          {f}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </dd>
                 <dt className="text-faint">Filmed</dt>
                 <dd className="text-muted">{formatDate(item.recordedAt) || "Unknown"}</dd>
@@ -230,75 +250,109 @@ export function Detail({ id, at, terms, onClose }: { id: string; at?: number; te
                   {item.duration ? ` · ${timecode(item.duration)}` : ""}
                   {item.width ? ` · ${item.width}×${item.height}` : ""}
                 </dd>
-                <dt className="pt-1 text-faint">Tags</dt>
-                <dd className="flex flex-wrap items-center gap-1">
-                  {item.tags.map((t) => (
-                    <button
-                      key={t}
-                      onClick={() => void updateFootage(id, { tags: item.tags.filter((x) => x !== t) })}
-                      title="Remove"
-                      className="inline-flex h-6 items-center gap-1 rounded-md bg-surface-3 px-2 text-xs text-ink hover:bg-critical/15 hover:text-critical-text"
-                    >
-                      {t} <X className="size-3" />
-                    </button>
-                  ))}
-                  <input
-                    value={tagDraft}
-                    onChange={(e) => setTagDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && tagDraft.trim()) {
-                        void updateFootage(id, { tags: [...new Set([...item.tags, tagDraft.trim().toLowerCase()])] });
-                        setTagDraft("");
-                      }
-                    }}
-                    placeholder="Add a tag"
-                    className="h-6 w-28 rounded-md bg-transparent px-1 text-base text-ink placeholder:text-ghost focus:outline-none sm:text-xs"
-                  />
-                </dd>
-                <dt className="pt-1 text-faint">Notes</dt>
-                <dd>
-                  <textarea
-                    key={item.notes}
-                    defaultValue={item.notes}
-                    onBlur={(e) => e.target.value !== (item.notes ?? "") && void updateFootage(id, { notes: e.target.value })}
-                    rows={2}
-                    placeholder="Anything the team should know about this footage"
-                    className={cx(inputCls, "w-full resize-none py-1.5")}
-                  />
-                </dd>
+                {readOnly ? (
+                  <>
+                    {item.tags.length > 0 && (
+                      <>
+                        <dt className="text-faint">Tags</dt>
+                        <dd className="text-muted">{item.tags.join(", ")}</dd>
+                      </>
+                    )}
+                    {item.notes?.trim() && (
+                      <>
+                        <dt className="text-faint">Notes</dt>
+                        <dd className="whitespace-pre-wrap text-muted">{item.notes}</dd>
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <dt className="pt-1 text-faint">Tags</dt>
+                    <dd className="flex flex-wrap items-center gap-1">
+                      {item.tags.map((t) => (
+                        <button
+                          key={t}
+                          onClick={() => void updateFootage(id, { tags: item.tags.filter((x) => x !== t) })}
+                          title="Remove"
+                          className="inline-flex h-6 items-center gap-1 rounded-md bg-surface-3 px-2 text-xs text-ink hover:bg-critical/15 hover:text-critical-text"
+                        >
+                          {t} <X className="size-3" />
+                        </button>
+                      ))}
+                      <input
+                        value={tagDraft}
+                        onChange={(e) => setTagDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && tagDraft.trim()) {
+                            void updateFootage(id, { tags: [...new Set([...item.tags, tagDraft.trim().toLowerCase()])] });
+                            setTagDraft("");
+                          }
+                        }}
+                        placeholder="Add a tag"
+                        className="h-6 w-28 rounded-md bg-transparent px-1 text-base text-ink placeholder:text-ghost focus:outline-none sm:text-xs"
+                      />
+                    </dd>
+                    <dt className="pt-1 text-faint">Notes</dt>
+                    <dd>
+                      <textarea
+                        key={item.notes}
+                        defaultValue={item.notes}
+                        onBlur={(e) => e.target.value !== (item.notes ?? "") && void updateFootage(id, { notes: e.target.value })}
+                        rows={2}
+                        placeholder="Anything the team should know about this footage"
+                        className={cx(inputCls, "w-full resize-none py-1.5")}
+                      />
+                    </dd>
+                  </>
+                )}
               </dl>
 
-              {(item.errors?.visuals || item.errors?.transcript) && (
+              {!readOnly && (item.errors?.visuals || item.errors?.transcript) && (
                 <div className="rounded-lg border border-critical/30 bg-critical/10 px-3 py-2 text-xs text-critical-text">
                   {item.errors.visuals && <p>What&apos;s on screen: {item.errors.visuals}</p>}
                   {item.errors.transcript && <p>Transcript: {item.errors.transcript}</p>}
                 </div>
               )}
 
-              <div className="flex flex-wrap gap-2">
-                {busy ? (
-                  <Button size="sm" onClick={() => stopProcessing(id)}>
-                    <Square className="size-3" /> Stop processing
-                  </Button>
-                ) : (
-                  item.uploaded && (
-                    <Button size="sm" onClick={() => reprocess(id)} title="Read the stored video again: transcript and what's on screen">
-                      <RefreshCw className="size-3.5" /> {status.tone === "ready" ? "Process again" : "Process now"}
+              {!readOnly && (
+                <div className="flex flex-wrap gap-2">
+                  {busy ? (
+                    <Button size="sm" onClick={() => stopProcessing(id)}>
+                      <Square className="size-3" /> Stop processing
                     </Button>
-                  )
-                )}
-                <ConfirmAction
-                  question="Delete this video and everything found in it?"
-                  confirmLabel="Delete"
-                  onConfirm={async () => {
-                    await deleteFootage(id);
-                    onClose();
-                  }}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-critical-text hover:bg-critical/10"
-                >
-                  <Trash2 className="size-3.5" /> Delete
-                </ConfirmAction>
-              </div>
+                  ) : (
+                    item.uploaded && (
+                      <>
+                        <Button size="sm" onClick={() => reprocess(id)} title="Read the stored video again: transcript and what's on screen">
+                          <RefreshCw className="size-3.5" /> {status.tone === "ready" ? "Process again" : "Process now"}
+                        </Button>
+                        {item.steps.visuals === "done" && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => reprocess(id, { visualsOnly: true })}
+                            title="Look at what's on screen again with what Claude now knows about you. Keeps the transcript."
+                            data-detail-relabel
+                          >
+                            <Sparkles className="size-3.5" /> Label again
+                          </Button>
+                        )}
+                      </>
+                    )
+                  )}
+                  <ConfirmAction
+                    question="Delete this video and everything found in it?"
+                    confirmLabel="Delete"
+                    onConfirm={async () => {
+                      await deleteFootage(id);
+                      onClose();
+                    }}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-critical-text hover:bg-critical/10"
+                  >
+                    <Trash2 className="size-3.5" /> Delete
+                  </ConfirmAction>
+                </div>
+              )}
             </div>
           </div>
 
@@ -363,7 +417,8 @@ export function Detail({ id, at, terms, onClose }: { id: string; at?: number; te
               ) : item.shots?.length ? (
                 <ul className="grid gap-px bg-line sm:grid-cols-2">
                   {item.shots.map((s, i) => {
-                    const hit = lower.length > 0 && lower.some((t) => `${s.description} ${s.tags.join(" ")}`.toLowerCase().includes(t));
+                    const hit =
+                      lower.length > 0 && lower.some((t) => `${s.description} ${s.tags.join(" ")} ${(s.themes ?? []).join(" ")}`.toLowerCase().includes(t));
                     return (
                       <li key={i} className="bg-surface">
                         <button
@@ -378,6 +433,15 @@ export function Detail({ id, at, terms, onClose }: { id: string; at?: number; te
                             </span>
                             <span className="mt-0.5 line-clamp-3 block text-xs leading-relaxed text-muted">{s.description}</span>
                             {s.onScreenText && <span className="mt-0.5 block truncate text-[11px] text-faint">“{s.onScreenText}”</span>}
+                            {s.themes?.length ? (
+                              <span className="mt-1 flex flex-wrap gap-1" data-shot-themes>
+                                {s.themes.map((th) => (
+                                  <span key={th} className="rounded bg-surface-3 px-1.5 py-px text-[10px] text-faint">
+                                    {th}
+                                  </span>
+                                ))}
+                              </span>
+                            ) : null}
                           </span>
                         </button>
                       </li>
@@ -385,10 +449,7 @@ export function Detail({ id, at, terms, onClose }: { id: string; at?: number; te
                   })}
                 </ul>
               ) : (
-                <Empty
-                  icon={Eye}
-                  text={item.steps.visuals === "running" ? "Looking at the footage…" : "Nothing described yet."}
-                />
+                <Empty icon={Eye} text={item.steps.visuals === "running" ? "Looking at the footage…" : "Nothing described yet."} />
               )}
             </div>
           </div>

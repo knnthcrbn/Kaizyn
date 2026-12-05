@@ -29,8 +29,9 @@ export async function clipperFor(req: Request, opts: { active?: boolean; fresh?:
 
 // A link someone shared, or a script hammering the routes, gets slowed down.
 const hits = new Map<string, number[]>();
-export function tooMany(req: Request, max = 40, windowMs = 10 * 60_000) {
-  const key = keyOf(req) || "none";
+export function tooMany(req: Request, max = 40, windowMs = 10 * 60_000, bucket = "") {
+  // Each kind of call counts on its own: searching footage must never use up the room to post.
+  const key = `${bucket}:${keyOf(req) || "none"}`;
   const now = Date.now();
   const list = (hits.get(key) ?? []).filter((t) => now - t < windowMs);
   list.push(now);
@@ -161,6 +162,8 @@ export async function portalView(doc: HubDoc, clipper: Clipper) {
     .sort((a, b) => b.usViews - a.usViews);
   return {
     clipper: { name: clipper.name, cpm: clipper.cpm, status: clipper.status, acceptedRulesAt: clipper.acceptedRulesAt },
+    /** Whether they were given the footage library (/clip/footage). */
+    footage: !!clipper.footage,
     rules: DEFAULT_RULES,
     drops,
     accounts: doc.accounts
@@ -174,3 +177,54 @@ export async function portalView(doc: HubDoc, clipper: Clipper) {
 }
 
 export type PortalView = Awaited<ReturnType<typeof portalView>>;
+
+// ---------------------------------------------------------------- footage for the clipping team
+// A clipper given the footage library (Clipper.footage) can search, watch
+// and download raw footage from /clip/footage, read-only, and only in the
+// folders they were given. Every route checks the folder of the video asked
+// for, so a guessed id or path outside them gets nothing.
+
+/** Whether a clipper may see a video in this folder. */
+export function footageAllows(clipper: Clipper, folder: string) {
+  const access = clipper.footage;
+  if (!access) return false;
+  if (!access.folders.length) return true;
+  return access.folders.some((f) => folder === f || folder.startsWith(`${f}/`));
+}
+
+/** Changes when what they may see changes, so their browser drops its copy. */
+export const footageStamp = (c: Clipper) => (c.footage ? JSON.stringify([...c.footage.folders].sort()) : "");
+
+/** The clipper this request's key belongs to, if they were given footage, or the response to send instead. */
+export async function footageClipper(req: Request): Promise<Clipper | Response> {
+  const found = await clipperFor(req);
+  if (found instanceof Response) return found;
+  if (!found.clipper.footage) return fail(403, "You haven't been given the footage library. Ask for it.");
+  return found.clipper;
+}
+
+// Records are read on every video piece; a minute's memory saves a read each time.
+const metas = new Map<string, { f: Footage; at: number }>();
+export async function readFootage(id: string) {
+  const hit = metas.get(id);
+  if (hit && Date.now() - hit.at < 60_000) return hit.f;
+  const f = await readJSON<Footage>(PATHS.meta(id));
+  if (metas.size > 2000) metas.clear();
+  if (f) metas.set(id, { f, at: Date.now() });
+  return f;
+}
+
+/** The video if this clipper may see it. */
+export async function footageFor(clipper: Clipper, id: string | null) {
+  if (!id || !/^[\w-]{6,40}$/.test(id)) return null;
+  const f = await readFootage(id);
+  return f && footageAllows(clipper, f.folder) ? f : null;
+}
+
+/** A record as the clipping team sees it: the city stays, the GPS point and processing errors don't. */
+export function forClipper(f: Footage): Footage {
+  const { location, errors: _errors, ...rest } = f;
+  void _errors;
+  // lat/lon zeroed: the point (which can be someone's home) never leaves the server.
+  return { ...rest, ...(location?.place ? { location: { lat: 0, lon: 0, place: location.place } } : {}) };
+}
