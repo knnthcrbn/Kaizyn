@@ -158,12 +158,18 @@ export function Detail({ id, at, terms, onClose, readOnly = false }: { id: strin
                   className="mx-auto max-h-[52vh] w-full"
                 />
               ) : (
-                <div className="grid aspect-video place-items-center text-xs text-faint">
-                  {item.errors?.upload
-                    ? `Upload failed: ${item.errors.upload}`
-                    : status.tone === "busy" || status.label !== "Not uploaded yet"
-                      ? `${status.label}${status.pct != null ? ` ${Math.round(status.pct)}%` : ""}`
-                      : "Not uploaded yet. Drop the same file on the Footage page to finish it."}
+                <div className="grid aspect-video place-items-center px-6 text-center text-xs leading-relaxed text-faint" data-detail-not-uploaded>
+                  {item.errors?.upload ? (
+                    `Upload failed: ${item.errors.upload}`
+                  ) : status.tone === "busy" || status.label !== "Not uploaded yet" ? (
+                    `${status.label}${status.pct != null ? ` ${Math.round(status.pct)}%` : ""}`
+                  ) : (
+                    <span>
+                      This video&apos;s file hasn&apos;t finished uploading, so it can&apos;t play yet.
+                      <br />
+                      Drop <span className="text-muted">{item.file.name}</span> (or its folder) on the Footage page to finish it, or delete it below.
+                    </span>
+                  )}
                 </div>
               )}
             </div>

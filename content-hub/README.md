@@ -106,7 +106,9 @@ else in the hub works without a key.
 folders in (sub-folders are kept), organise them in folders, and search what
 was said or shown. Typing "Tesla", "$1 million a month" or "Fort Lauderdale"
 lists the moments, each with a thumbnail and timestamp; clicking one plays
-from that second. A moment can be linked, or added to a pipeline card.
+from that second. A moment can be linked, or added to a pipeline card. The
+⋯ under each card deletes a video (it asks once; the file, its labels and its
+record go for everyone).
 
 How each video becomes searchable, all in the uploader's browser while the
 file uploads (keep the tab open until it says Searchable):
@@ -162,6 +164,9 @@ at a time, two files at once), and each piece is noted as it lands, so:
   already uploaded are skipped, so dropping a whole folder again is safe.
 - **Another computer:** a video added elsewhere and never finished shows as
   unfinished; dropping the same file here finishes it.
+- A video whose file never arrived says **Not uploaded yet** on its card,
+  even when its words and shots are already searchable (they're read from the
+  uploader's copy while it uploads), because it can't play until the file is in.
 - The tab warns before closing while anything is still uploading, and only
   one tab works on a video at a time. Clippers never see a video until it
   has finished uploading.

@@ -85,11 +85,14 @@ export function statusOf(item: Footage, job?: Job): { label: string; pct?: numbe
   }
   const errs = item.errors ?? {};
   if (errs.upload) return { label: "Upload failed", tone: "error" };
+  // Before "Searchable": processing reads the file on the uploader's computer,
+  // so a video can be fully labelled while its file never reached storage, and
+  // it can't play. That has to show on the card, not look finished.
+  if (!item.uploaded) return { label: "Not uploaded yet", tone: "idle" };
   if (errs.visuals || errs.transcript) return { label: "Needs a retry", tone: "error" };
   const { transcript, visuals } = item.steps;
   if ((transcript === "done" || transcript === "skipped") && (visuals === "done" || visuals === "skipped"))
     return { label: "Searchable", tone: "ready" };
-  if (!item.uploaded) return { label: "Not uploaded yet", tone: "idle" };
   if (transcript === "running" || visuals === "running") return { label: "Processing elsewhere or stopped", tone: "idle" };
   return { label: "Not processed", tone: "idle" };
 }

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
   ChevronRight,
+  Ellipsis,
   Folder,
   FolderInput,
   FolderPlus,
@@ -28,6 +29,7 @@ import {
   addIncoming,
   allFolders,
   deleteFolder,
+  deleteFootage,
   isVideoFile,
   loadLibrary,
   makeStoryboards,
@@ -239,8 +241,9 @@ function Library() {
                 )}
                 {unfinished.length > 0 && (
                   <p className="mb-3 text-xs text-faint" data-library-unfinished>
-                    {unfinished.length} video{unfinished.length === 1 ? " was" : "s were"} added but never finished uploading from another computer or browser. Finish{" "}
-                    {unfinished.length === 1 ? "it" : "them"} there, or drop the same files here.
+                    {unfinished.length} video{unfinished.length === 1 ? " hasn't" : "s haven't"} finished uploading (marked Not uploaded yet). Drop the
+                    same files or folder here to finish {unfinished.length === 1 ? "it" : "them"}; videos already uploaded are skipped. Or delete{" "}
+                    {unfinished.length === 1 ? "it" : "them"} with the ⋯ on the card. If one is still uploading on another computer, leave it there.
                   </p>
                 )}
                 {noPreview.length > 0 && (
@@ -484,47 +487,141 @@ function Card({ item, onOpen }: { item: Footage; onOpen: (at?: number) => void }
   // Clicking while scrubbing opens the video at that moment.
   const scrubAt = useRef<number | null>(null);
   return (
-    <button
-      onClick={() => onOpen(scrubAt.current ?? undefined)}
-      draggable
-      onDragStart={(e) => {
-        e.dataTransfer.setData("text/footage-id", item.id);
-        e.dataTransfer.effectAllowed = "move";
-      }}
-      className="group overflow-hidden rounded-xl border border-line bg-surface text-left transition-colors hover:border-line-strong"
-    >
-      <ScrubPoster item={item} className={cx("w-full", portrait ? "aspect-[4/5]" : "aspect-video")} onScrub={(t) => (scrubAt.current = t)}>
-        {item.duration ? (
-          <span className="absolute bottom-1.5 right-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] text-white">
-            {timecode(item.duration)}
-          </span>
-        ) : null}
-        {status.tone !== "ready" && (
-          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent px-2 pb-1.5 pt-6">
-            <div
-              className={cx(
-                "flex items-center gap-1.5 text-[11px]",
-                status.tone === "error" ? "text-critical-text" : "text-white/85",
-              )}
-            >
-              {status.tone === "busy" && <LoaderCircle className="size-3 animate-spin" />}
-              {status.label}
-              {status.pct != null && ` ${Math.round(status.pct)}%`}
-            </div>
-            {status.pct != null && (
-              <div className="mt-1 h-0.5 overflow-hidden rounded-full bg-white/15">
-                <div className="h-full bg-white/80 transition-[width]" style={{ width: `${status.pct}%` }} />
+    // The menu sits beside the card's button, not in it: a button can't hold
+    // another, and the card clips its corners, which would cut the menu off.
+    // self-start: as a grid item the wrapper would stretch to the row's tallest
+    // (portrait) card and leave the ⋯ floating below a shorter one.
+    <div className="relative self-start" data-library-card={item.name}>
+      <button
+        onClick={() => onOpen(scrubAt.current ?? undefined)}
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData("text/footage-id", item.id);
+          e.dataTransfer.effectAllowed = "move";
+        }}
+        className="group block w-full overflow-hidden rounded-xl border border-line bg-surface text-left transition-colors hover:border-line-strong"
+      >
+        <ScrubPoster item={item} className={cx("w-full", portrait ? "aspect-[4/5]" : "aspect-video")} onScrub={(t) => (scrubAt.current = t)}>
+          {item.duration ? (
+            <span className="absolute bottom-1.5 right-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] text-white">
+              {timecode(item.duration)}
+            </span>
+          ) : null}
+          {status.tone !== "ready" && (
+            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent px-2 pb-1.5 pt-6">
+              <div
+                className={cx(
+                  "flex items-center gap-1.5 text-[11px]",
+                  status.tone === "error" ? "text-critical-text" : "text-white/85",
+                )}
+              >
+                {status.tone === "busy" && <LoaderCircle className="size-3 animate-spin" />}
+                {status.label}
+                {status.pct != null && ` ${Math.round(status.pct)}%`}
               </div>
-            )}
+              {status.pct != null && (
+                <div className="mt-1 h-0.5 overflow-hidden rounded-full bg-white/15">
+                  <div className="h-full bg-white/80 transition-[width]" style={{ width: `${status.pct}%` }} />
+                </div>
+              )}
+            </div>
+          )}
+        </ScrubPoster>
+        <div className="py-2 pl-2.5 pr-9">
+          <div className="truncate text-[13px] font-medium text-ink">{item.name}</div>
+          <div className="mt-0.5 truncate text-[11px] text-faint">
+            {[formatDate(item.recordedAt), item.location?.place].filter(Boolean).join(" · ") || " "}
           </div>
-        )}
-      </ScrubPoster>
-      <div className="px-2.5 py-2">
-        <div className="truncate text-[13px] font-medium text-ink">{item.name}</div>
-        <div className="mt-0.5 truncate text-[11px] text-faint">
-          {[formatDate(item.recordedAt), item.location?.place].filter(Boolean).join(" · ") || " "}
         </div>
-      </div>
-    </button>
+      </button>
+      <CardMenu item={item} />
+    </div>
+  );
+}
+
+/** The ⋯ under a video's thumbnail: Delete, asked once more before it goes (file, labels and all, for everyone). */
+function CardMenu({ item }: { item: Footage }) {
+  const [open, setOpen] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+  return (
+    <div ref={box} className="absolute bottom-2 right-1.5">
+      <button
+        onClick={() => {
+          setError("");
+          setAsking(false);
+          setOpen((o) => !o);
+        }}
+        aria-label={`More for ${item.name}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className={cx(
+          "grid size-7 place-items-center rounded-md text-faint transition-colors hover:bg-surface-3 hover:text-ink",
+          open && "bg-surface-3 text-ink",
+        )}
+        data-library-card-menu
+      >
+        <Ellipsis className="size-4" />
+      </button>
+      {open && (
+        // Opens upward, over the card itself, so the last row never runs off the page.
+        <div
+          role="menu"
+          className="absolute bottom-full right-0 z-20 mb-1 w-max rounded-lg border border-line-strong bg-surface-2 p-1 shadow-xl shadow-black/40"
+        >
+          {asking ? (
+            // Asked in place (no browser dialog: the claude.ai copy can't show one),
+            // stacked so it fits a phone's narrow card.
+            <div className="w-40 px-1.5 pb-1 pt-1.5">
+              <p className="text-xs text-muted">Delete this video for everyone?</p>
+              <div className="mt-2 flex gap-1.5">
+                <button
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await deleteFootage(item.id);
+                    } catch (e) {
+                      setError((e as Error).message || "Couldn't delete it.");
+                      setBusy(false);
+                    }
+                  }}
+                  className="h-7 flex-1 rounded-md bg-critical/15 px-2 text-xs font-medium text-critical-text hover:bg-critical/25 disabled:opacity-50"
+                  data-library-card-delete-confirm
+                >
+                  {busy ? "Deleting…" : "Delete"}
+                </button>
+                <button onClick={() => setAsking(false)} className="h-7 flex-1 rounded-md px-2 text-xs text-faint hover:bg-surface-3 hover:text-ink">
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              role="menuitem"
+              onClick={() => setAsking(true)}
+              className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-xs font-medium text-critical-text hover:bg-critical/10"
+              data-library-card-delete
+            >
+              <Trash2 className="size-3.5" /> Delete
+            </button>
+          )}
+          {error && <p className="px-2.5 pb-1.5 pt-1 text-[11px] text-critical-text">{error}</p>}
+        </div>
+      )}
+    </div>
   );
 }
