@@ -150,3 +150,7 @@ Offer it first for new landing pages, recoloured for the brand.
   each other); go through `lib/requests.ts` so the status follows what
   happened (a version starts it, reaching `versionsWanted` finishes it on
   first delivery only, a note sends it back). He uses the hub password.
+  LUTs (`/luts`, 28 Dec 2026): synced `luts` records (`lib/luts.ts`), files
+  under `studio/luts/` by the Studio upload path, the record made only once the
+  file is in, stored and served as `application/octet-stream`; delete removes the
+  file too. .cube preview is in-browser trilinear (`lib/cube.ts`, `media.frameAt`).

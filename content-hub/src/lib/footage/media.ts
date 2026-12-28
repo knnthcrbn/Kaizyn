@@ -271,6 +271,34 @@ export async function quickLook(src: MediaSource, signal?: AbortSignal): Promise
   }
 }
 
+/**
+ * One frame of a video, `at` (0 to 1) of the way in, up to `longSide` px, for
+ * the LUT preview. On the nearest key frame within two seconds, so a moment in
+ * a 4K camera file doesn't mean decoding everything before it. Copied onto a
+ * canvas of its own, since the sink's canvas goes back to its pool.
+ */
+export async function frameAt(src: MediaSource, at: number, longSide = 1280): Promise<HTMLCanvasElement | null> {
+  const { mb, input } = await open(src);
+  try {
+    const [duration, track] = await Promise.all([input.computeDuration(), input.getPrimaryVideoTrack()]);
+    if (!track || !(await track.canDecode())) return null;
+    const [dw, dh] = await Promise.all([track.getDisplayWidth(), track.getDisplayHeight()]);
+    const want = Math.min(Math.max(0, duration * at), Math.max(0, duration - 0.1));
+    const [t] = await snapToKeys(mb, track, [want], 2);
+    const size = scaled(dw, dh, longSide);
+    const sink = new mb.CanvasSink(track, { ...size, fit: "contain", poolSize: 1 });
+    const wrapped = await sink.getCanvas(t);
+    if (!wrapped) return null;
+    const out = document.createElement("canvas");
+    out.width = size.width;
+    out.height = size.height;
+    out.getContext("2d")!.drawImage(wrapped.canvas, 0, 0);
+    return out;
+  } finally {
+    input.dispose();
+  }
+}
+
 // ---------------------------------------------------------------- hover-scrub storyboards
 
 /** Frames in a storyboard: enough to scrub smoothly, still one small image. */
