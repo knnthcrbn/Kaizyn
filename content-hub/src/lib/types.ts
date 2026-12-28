@@ -460,6 +460,27 @@ export interface Rendition {
   updatedAt: number;
 }
 
+/**
+ * A colour LUT the team grades with (/luts, 28 Dec 2026), so a new editor
+ * finds the looks in the hub instead of asking for them. The file sits in
+ * shared storage under studio/luts/; this record is what everyone sees.
+ */
+export interface Lut {
+  id: string;
+  /** Shown name; starts as the file name without its extension. */
+  name: string;
+  /** `name` is the original file name, which a download saves it under (the stored path is made safe). */
+  file: { path: string; name: string; size: number };
+  /** "For S-Log3 footage, use at 60%". */
+  notes: string;
+  /** The camera or log profile it's made for ("S-Log3", "Apple Log"), to filter by. */
+  profile?: string;
+  /** Read from a .cube file's header when it was added: 1D or 3D, and its points per side. */
+  cube?: { dims: 1 | 3; size: number };
+  createdAt: number;
+  updatedAt: number;
+}
+
 /** The shared collections added with the calendar, analytics, accounts and clipping. */
 export interface PlanRecords {
   accounts: Account;
@@ -475,5 +496,6 @@ export interface PlanRecords {
   payouts: Payout;
   requests: EditRequest;
   renditions: Rendition;
+  luts: Lut;
 }
 export type PlanCollection = keyof PlanRecords;

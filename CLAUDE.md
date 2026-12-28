@@ -156,3 +156,7 @@ Offer it first for new landing pages, recoloured for the brand.
   Discord webhook gets new / sent back / done, posted after `/api/hub`
   saves (`requestsServer.pingRequests`). Test with the MCP SDK client and
   a local stand-in webhook (`WEBHOOK_ALLOW_LOCAL=1`).
+  LUTs (`/luts`, 28 Dec 2026): synced `luts` records (`lib/luts.ts`), files
+  under `studio/luts/` by the Studio upload path, the record made only once the
+  file is in, stored and served as `application/octet-stream`; delete removes the
+  file too. .cube preview is in-browser trilinear (`lib/cube.ts`, `media.frameAt`).

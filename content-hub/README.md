@@ -378,6 +378,46 @@ segments, `captions.ts`, `render.ts`, `export.ts`, `ops.ts` the tools,
 `peaks.ts`, `fonts.ts`, `presets.ts`), `src/components/studio/`,
 `src/app/studio/`, `src/app/api/studio/`.
 
+## LUTs
+
+`/luts` (Ship › LUTs) is where the team keeps its colour LUTs, so a new
+editor finds every look in one place and downloads what they need. Editors
+sign in with the hub password like everyone else.
+
+- **Add** with Upload LUTs, or drop files anywhere on the page, several at
+  once. Any file goes in (.cube, .3dl, .look, .xmp, a .zip pack…); from a
+  dropped folder only the LUT formats are taken, not its read-me or preview
+  stills. A file of the same name and size as one already there is skipped,
+  so dropping a folder again only adds what's new. A LUT appears for the team
+  once its file is in (nothing half-uploaded is ever listed); moving around
+  the hub doesn't stop an upload, closing the tab does (it warns first).
+- **Each card** has the name (from the file name to start), the camera or log
+  profile it's for (guessed from the name: "SLog3_to_Rec709" is tagged
+  S-Log3), the format, the size of a .cube table ("33-point 3D"), notes ("use
+  at 60%") and **Download**, which saves the original file under its own name.
+  The pencil changes name, profile and notes; the bin deletes it for everyone,
+  file included. With two or more profiles there's a filter by profile, and
+  from six LUTs a search.
+- **Preview** (.cube files only, 1D or 3D): the LUT applied in the browser,
+  before on the left, after on the right; drag across the picture to move the
+  split, and **Strength** mixes back towards the original like an editing
+  app's intensity. Preview on a test chart (every hue, a grey ramp and the
+  ColorChecker), on a frame from the footage library (pick the video and the
+  moment), or on a still of your own. The choice is remembered in that
+  browser. A LUT for log footage only looks right on a frame shot in that log;
+  the preview is trilinear, so it can differ slightly from Resolve's
+  tetrahedral, close enough to judge a look by. LUTs inside a .zip can't be
+  previewed.
+
+Files sit in shared storage under `studio/luts/` (R2, `.footage-dev/` locally),
+uploaded the way Studio's fonts and music are, and always stored and served as
+plain bytes (`application/octet-stream`), so a LUT only ever downloads. Up to
+2 GB each. The claude.ai copy has no shared storage, so the page only says the
+library is in the hosted hub. Code: `src/app/luts/page.tsx`, `src/lib/luts.ts`
+(records, uploads, delete, profile guess), `src/lib/cube.ts` (reading and
+applying .cube), `src/components/luts/Preview.tsx`, `frameAt` in
+`src/lib/footage/media.ts`.
+
 ## Calendar
 
 `/calendar`, four tabs:
@@ -619,14 +659,15 @@ server, `hub/state.json` in the same private R2 bucket as the footage
   hub. Starter cards nobody touched follow the team.
 
 The calendar, results, tests, sounds, goals, recording days, reviews,
-accounts, clippers, drops, clippers' posts and payouts are shared the same
-way (one record per post, account, test…). Clippers' routes write to the
-same document on the server (`src/lib/hubServer.ts` `changeHub`), and their
-proof screenshots sit privately under `clipping/proof/`, shown only to
-someone signed in.
+accounts, clippers, drops, clippers' posts, payouts, edit requests and LUTs
+are shared the same way (one record per post, account, test…). Clippers'
+routes write to the same document on the server (`src/lib/hubServer.ts`
+`changeHub`), and their proof screenshots sit privately under
+`clipping/proof/`, shown only to someone signed in.
 
 Studio's uploaded fonts and music sit in the same store, under
-`studio/fonts/` and `studio/audio/`, for the whole team.
+`studio/fonts/` and `studio/audio/`, for the whole team, and the LUT
+library's files under `studio/luts/`.
 
 Use **Settings → Download backup** to keep a copy any time. The claude.ai
 copy has no server, so it keeps its data in that browser.
@@ -647,6 +688,7 @@ copy has no server, so it keeps its data in that browser.
 - `src/lib/chats.ts`: saved chats and the send/stream/stop logic; `src/components/chat/`: the chat UI
 - `src/lib/store.ts`: all hub data and actions (Zustand, saved to localStorage)
 - `src/lib/studio/`, `src/components/studio/`: the Studio editor (see Studio above)
+- `src/lib/luts.ts`, `src/lib/cube.ts`, `src/components/luts/`: the LUT library and its preview (see LUTs above)
 - `src/lib/plan.ts`: posts, goals, staggered times, marking posted, Claude's plan summary; `src/components/plan/`: calendar, schedule and post dialogs, recording days, weekly review, goals
 - `src/lib/insights.ts`: results compared by hook type, pillar, length and time, test winners, Claude's performance summary; `src/components/analytics/`: the Analytics tabs and the test dialog
 - `src/lib/clipping.ts`: the clipping rules (flags, pay, hold, links), shared by the portal and the Clipping screen; `src/lib/proofs.ts`: Claude reading screenshots; `src/lib/clipServer.ts`: the portal's key check, rate limit and proof storage; `src/app/clip/`, `src/app/api/clip/`: the clipper portal; `src/components/clipping/`: the Clipping tabs

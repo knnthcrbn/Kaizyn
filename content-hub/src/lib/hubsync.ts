@@ -26,6 +26,8 @@ export const PLAN_COLLECTIONS = [
   // Edit requests (28 Dec).
   "requests",
   "renditions",
+  // The LUT library (28 Dec): the records; the files are in storage under studio/luts/.
+  "luts",
 ] as const satisfies readonly PlanCollection[];
 
 export const COLLECTIONS = ["items", "stories", "voiceEntries", "swipe", "edits", ...PLAN_COLLECTIONS] as const;

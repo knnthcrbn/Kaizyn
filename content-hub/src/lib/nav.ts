@@ -15,6 +15,7 @@ import {
   Network,
   Sparkles,
   Settings,
+  SwatchBook,
   Library,
   type LucideIcon,
 } from "lucide-react";
@@ -52,6 +53,7 @@ export const NAV: { group: string; items: NavItem[] }[] = [
     items: [
       { href: "/library", label: "Footage", icon: FolderOpen },
       { href: "/studio", label: "Studio", icon: Clapperboard },
+      { href: "/luts", label: "LUTs", icon: SwatchBook },
       { href: "/requests", label: "Edit requests", icon: ClipboardList },
       { href: "/calendar", label: "Calendar", icon: CalendarDays },
       { href: "/analytics", label: "Analytics", icon: BarChart3 },
