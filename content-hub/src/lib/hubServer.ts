@@ -40,7 +40,7 @@ type Change<T> = { ops: Omit<HubOps, "gen">; result: T } | null | "reread";
  */
 export async function changeHub<T>(
   make: (doc: HubDoc, info: { stored: boolean; fresh: boolean }) => Change<T>,
-): Promise<{ doc: HubDoc; etag: string | null; result: T | null }> {
+): Promise<{ doc: HubDoc; before: HubDoc; etag: string | null; result: T | null }> {
   let last: unknown;
   let fresh = false;
   for (let attempt = 0; attempt < 12; attempt++) {
@@ -54,11 +54,13 @@ export async function changeHub<T>(
         fresh = true;
         continue;
       }
-      if (!change || change === "reread") return { doc, etag, result: null };
+      if (!change || change === "reread") return { doc, before: doc, etag, result: null };
       const next = applyOps(doc, { gen: doc.gen, ...change.ops });
       const written = await writeTagged(HUB_PATH, next, etag);
       cache = { data: next, etag: written, at: Date.now() };
-      return { doc: next, etag: written, result: change.result };
+      // The copy the change was made against too, so callers can tell what it
+      // changed (the Discord ping for edit requests).
+      return { doc: next, before: doc, etag: written, result: change.result };
     } catch (err) {
       last = err;
       if (!(err instanceof WriteConflict)) throw err;

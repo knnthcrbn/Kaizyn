@@ -10,6 +10,8 @@ export async function proxy(req: NextRequest) {
   // The clipper portal (and its footage page) has its own door: the key in
   // each clipper's link, checked by every /api/clip route. The pages hold no data.
   if (pathname === "/clip" || pathname.startsWith("/clip/") || pathname === "/api/clip" || pathname.startsWith("/api/clip/")) return NextResponse.next();
+  // The Claude connector (claude.ai can't sign in): its route checks the key in its link.
+  if (pathname.startsWith("/api/mcp/")) return NextResponse.next();
 
   if (await isValidSession(req.cookies.get(SESSION_COOKIE)?.value)) return NextResponse.next();
 

@@ -1,6 +1,7 @@
 import { after, connection } from "next/server";
 import { moveIn } from "@/lib/footage/store";
 import { HubBusy, loadHub, saveOps } from "@/lib/hubServer";
+import { originOf, pingRequests } from "@/lib/requestsServer";
 import { cleanOps, emptyDoc, normalizeDoc } from "@/lib/hubsync";
 
 // Room for the move from Blob (below) to copy a few big files per run.
@@ -31,7 +32,10 @@ export async function POST(req: Request) {
   const ops = cleanOps(await req.json().catch(() => null));
   if (!ops) return Response.json({ error: "Bad request." }, { status: 400 });
   try {
-    const { doc, etag, stale } = await saveOps(ops);
+    const { doc, before, etag, stale } = await saveOps(ops);
+    // A new edit request, one sent back or one finished pings the content team
+    // channel, after answering. Never for a reset or restore, which replace the hub.
+    if (!stale && !ops.reset) after(() => pingRequests(before, doc, originOf(req)).then(() => undefined));
     return Response.json(stale ? { doc, etag, stale: true } : { doc, etag });
   } catch (err) {
     const why = err instanceof HubBusy ? "too many saves at once" : (err as Error)?.message;

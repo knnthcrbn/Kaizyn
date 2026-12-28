@@ -150,3 +150,9 @@ Offer it first for new landing pages, recoloured for the brand.
   each other); go through `lib/requests.ts` so the status follows what
   happened (a version starts it, reaching `versionsWanted` finishes it on
   first delivery only, a note sends it back). He uses the hub password.
+  Connect (on /requests): a claude.ai custom connector at `/api/mcp/<key>`
+  (key in storage `settings/requests.json`; `proxy.ts` lets `/api/mcp/`
+  through) adds and lists requests from the phone; the content team's
+  Discord webhook gets new / sent back / done, posted after `/api/hub`
+  saves (`requestsServer.pingRequests`). Test with the MCP SDK client and
+  a local stand-in webhook (`WEBHOOK_ALLOW_LOCAL=1`).

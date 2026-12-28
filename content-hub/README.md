@@ -539,6 +539,25 @@ The menu shows how many are open, and Today lists them. Changes reach the
 other device within about a minute, or at once when its tab is opened.
 There are no per-person logins: anyone signed in can press any button.
 
+**From Claude on your phone.** **Connect** (on Edit requests) gives a
+private link for a claude.ai custom connector (Settings › Connectors › Add
+custom connector, advanced settings blank) and instructions to paste into
+the Video Content project. Send Claude a reel there and it adds the request
+(`add_edit_request`); ask what's waiting or what's done and it reads them
+back with his version links (`list_edit_requests`). The link is the
+password; **New link** cuts the old one off. It's MCP over plain HTTP POST
+at `/api/mcp/<key>` (`src/app/api/mcp/[key]/route.ts`), the same shape as
+the Lead Lab Discord connector. The key and the webhook below live in
+`settings/requests.json` in storage, never in the synced hub.
+
+**Discord.** Paste the content team channel's webhook into Connect, and
+optionally the editor's Discord user ID: the hub posts when a request comes
+in or is sent back (mentioning him) and when one is done (with his version
+links). It posts from the server after a save (`src/lib/requestsServer.ts`
+`pingRequests`), so it works whoever made the change, and only for what
+happened in the last two hours, so a hub put back from a browser doesn't
+repost old requests.
+
 ## On your phone
 
 Open the hub in Safari, tap Share → **Add to Home Screen**. It opens full

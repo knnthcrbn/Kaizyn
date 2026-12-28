@@ -2,12 +2,14 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Check, CornerUpLeft, ExternalLink, Pencil, Play, Plus, RotateCcw, Star, Trash2, X } from "lucide-react";
+import { Check, CornerUpLeft, ExternalLink, Pencil, Play, Plus, RotateCcw, Smartphone, Star, Trash2, X } from "lucide-react";
 import { DueDate } from "@/components/DueDate";
 import { Modal } from "@/components/Modal";
 import { FieldLabel } from "@/components/plan/bits";
+import { ConnectDialog } from "@/components/requests/ConnectDialog";
 import { Badge, Button, ConfirmAction, Empty, PageHeader, Segmented, cx, inputCls, selectCls } from "@/components/ui";
 import { loadLibrary, useLibrary } from "@/lib/footage/library";
+import { IN_CLAUDE } from "@/lib/platform";
 import {
   REQUEST_STATUS,
   addRenditions,
@@ -36,6 +38,7 @@ export default function RequestsPage() {
   const requests = useHub((s) => s.requests);
   const [view, setView] = useState<View>("open");
   const [editing, setEditing] = useState<string | "new" | null>(null);
+  const [connecting, setConnecting] = useState(false);
   // A card that just left this list (finished, or sent back) says where it went,
   // or it would look like the click did nothing.
   const [moved, setMoved] = useState<{ name: string; to: "open" | "done" } | null>(null);
@@ -56,9 +59,17 @@ export default function RequestsPage() {
         title="Edit requests"
         description="Post a reel or edit to copy and say what you want from it. The editor works down the list and adds his versions to the card, so nothing gets buried in a chat."
         actions={
-          <Button variant="primary" onClick={() => setEditing("new")} data-requests-new>
-            <Plus className="size-3.5" /> New request
-          </Button>
+          <>
+            {/* The claude.ai copy has no server for a connector or a ping to reach. */}
+            {!IN_CLAUDE && (
+              <Button onClick={() => setConnecting(true)} title="Add requests from Claude on your phone, and ping Discord" data-requests-connect>
+                <Smartphone className="size-3.5" /> Connect
+              </Button>
+            )}
+            <Button variant="primary" onClick={() => setEditing("new")} data-requests-new>
+              <Plus className="size-3.5" /> New request
+            </Button>
+          </>
         }
       />
 
@@ -119,6 +130,7 @@ export default function RequestsPage() {
       )}
 
       {editing && <RequestDialog id={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
+      {connecting && <ConnectDialog onClose={() => setConnecting(false)} />}
     </div>
   );
 }
