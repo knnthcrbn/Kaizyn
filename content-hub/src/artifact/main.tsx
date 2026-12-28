@@ -14,6 +14,7 @@ import Stories from "@/app/stories/page";
 import Swipe from "@/app/swipe/page";
 import Playbooks from "@/app/playbooks/page";
 import Studio from "@/app/studio/page";
+import Requests from "@/app/requests/page";
 import Library from "@/app/library/page";
 import Calendar from "@/app/calendar/page";
 import Analytics from "@/app/analytics/page";
@@ -33,6 +34,7 @@ const SCREENS: Record<string, ComponentType> = {
   "/playbooks": Playbooks,
   "/library": Library,
   "/studio": Studio,
+  "/requests": Requests,
   "/calendar": Calendar,
   "/analytics": Analytics,
   "/accounts": Accounts,

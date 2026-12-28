@@ -23,6 +23,9 @@ export const PLAN_COLLECTIONS = [
   "drops",
   "submissions",
   "payouts",
+  // Edit requests (28 Dec).
+  "requests",
+  "renditions",
 ] as const satisfies readonly PlanCollection[];
 
 export const COLLECTIONS = ["items", "stories", "voiceEntries", "swipe", "edits", ...PLAN_COLLECTIONS] as const;

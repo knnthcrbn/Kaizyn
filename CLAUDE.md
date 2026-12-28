@@ -144,3 +144,9 @@ Offer it first for new landing pages, recoloured for the brand.
   If the stored hub is wiped, browsers that
   synced before put everything back (the hub's `rev` going backwards, or no
   stored file, is the signal).
+  Edit requests (`/requests`, 28 Dec 2026): reels for the editor to copy,
+  in place of Discord. Two synced collections, `requests` and `renditions`
+  (his versions, their own records so his V3 and your note on V1 can't undo
+  each other); go through `lib/requests.ts` so the status follows what
+  happened (a version starts it, reaching `versionsWanted` finishes it on
+  first delivery only, a note sends it back). He uses the hub password.

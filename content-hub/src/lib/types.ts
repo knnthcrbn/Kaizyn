@@ -405,6 +405,61 @@ export interface Payout {
   updatedAt: number;
 }
 
+/**
+ * Where an edit request stands. New until the editor starts it; Done once
+ * he hands in his versions; Changes when one is sent back with a note.
+ */
+export type RequestStatus = "new" | "working" | "done" | "changes";
+
+/**
+ * "Edit one like this": reference links (usually Instagram reels) and what to
+ * copy from them, for the editor to work through (/requests, 28 Dec 2026).
+ * It replaced sending the links in Discord, where they got buried.
+ */
+export interface EditRequest {
+  id: string;
+  /** Optional: the card shows the brief's first line when there's none. */
+  title: string;
+  /** The videos or edits to copy, one link each. */
+  refs: string[];
+  /** What to copy from them, and anything else the editor needs to know. */
+  brief: string;
+  /** Our own video to cut, from the footage library. */
+  footageId?: string;
+  cardId?: string;
+  /** Day key (YYYY-MM-DD). */
+  due?: string;
+  /** How many versions to make; reaching it marks the request done. */
+  versionsWanted?: number;
+  status: RequestStatus;
+  /** When the status last changed: sorts Done and shows "done 2 days ago". */
+  statusAt: number;
+  /** A note on the whole request when it's sent back ("none of these, try…"). */
+  feedback?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/**
+ * One version the editor handed in for a request. Its own record, not a list
+ * on the request, so his adding V3 and your note on V1 at the same moment
+ * can't undo each other (the hub merges a record as a whole).
+ */
+export interface Rendition {
+  id: string;
+  requestId: string;
+  /** Where it lives: Google Drive, Frame.io, Dropbox, a posted reel… */
+  url: string;
+  /** Optional name ("no music"); the card numbers them V1, V2… otherwise. */
+  label?: string;
+  /** Marked as one to use. */
+  picked?: boolean;
+  /** What to change on this one, when it was sent back. */
+  feedback?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 /** The shared collections added with the calendar, analytics, accounts and clipping. */
 export interface PlanRecords {
   accounts: Account;
@@ -418,5 +473,7 @@ export interface PlanRecords {
   drops: Drop;
   submissions: Submission;
   payouts: Payout;
+  requests: EditRequest;
+  renditions: Rendition;
 }
 export type PlanCollection = keyof PlanRecords;

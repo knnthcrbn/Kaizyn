@@ -516,6 +516,29 @@ The hub never creates accounts: Instagram and TikTok ban accounts made in
 bulk, and the ones linked to them, in waves. Accounts are made by hand by
 the team or the clippers, then added here.
 
+## Edit requests
+
+`/requests` (Ship › Edit requests) replaces sending the editor reels to copy
+in Discord, where they got buried. **New request**: paste the link (or a
+whole message, every link in it is picked up), say what to copy, and
+optionally our own video from the footage library, a due date, how many
+versions you want and a card. The editor signs in with the hub password like
+everyone else.
+
+He presses **Start**, then pastes the link to each version he made (Drive,
+Frame.io, Dropbox…): several links in one paste become V1, V2, V3 in that
+order. When the last of the versions asked for is added, the request marks
+itself done and moves to Done; without a number he presses **Mark done**.
+On each version: **Use this** marks the one you're posting, **Send back**
+asks for a change on that one with a note, and **Ask for changes** sends the
+whole request back. A sent-back request goes to the top of Open with the
+note on it; a fix doesn't finish it by itself, he presses Mark done when
+it's all fixed.
+
+The menu shows how many are open, and Today lists them. Changes reach the
+other device within about a minute, or at once when its tab is opened.
+There are no per-person logins: anyone signed in can press any button.
+
 ## On your phone
 
 Open the hub in Safari, tap Share → **Add to Home Screen**. It opens full

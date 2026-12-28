@@ -6,6 +6,7 @@ import { Flame } from "lucide-react";
 import { NAV } from "@/lib/nav";
 import { dayKey, useHub } from "@/lib/store";
 import { streaks } from "@/lib/metrics";
+import { isOpen } from "@/lib/requests";
 import { cx } from "../ui";
 import { BrandMark } from "../BrandMark";
 
@@ -24,6 +25,8 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const activityDays = useHub((s) => s.activityDays);
   const { current } = streaks(activityDays);
+  // Edit requests still waiting on the editor, so new ones are seen without opening the page.
+  const openRequests = useHub((s) => s.requests.filter(isOpen).length);
   const set = new Set(activityDays);
   const week = Array.from({ length: 7 }, (_, i) => {
     const d = new Date();
@@ -58,6 +61,11 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
                       <Icon className={cx("size-4", active ? "text-ink" : "text-faint")} strokeWidth={1.75} />
                       <span className={cx("flex-1", item.soon && !active && "text-faint")}>{item.label}</span>
                       {item.soon && <span className="text-[10px] font-medium text-ghost">Soon</span>}
+                      {item.href === "/requests" && openRequests > 0 && (
+                        <span className="min-w-5 rounded-full bg-surface-3 px-1.5 text-center text-[11px] font-medium tabular-nums text-ink" data-nav-requests>
+                          {openRequests}
+                        </span>
+                      )}
                     </Link>
                   </li>
                 );

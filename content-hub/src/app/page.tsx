@@ -4,6 +4,7 @@ import Link from "next/link";
 import { ArrowRight, Sparkles } from "lucide-react";
 import { ActivityGrid, PillarMix, StageBars, StatTile } from "@/components/charts";
 import { DueDate } from "@/components/DueDate";
+import { RequestsStrip } from "@/components/today/RequestsStrip";
 import { TodayPlan } from "@/components/today/TodayPlan";
 import { Button, Card, PillarTag, StageTag } from "@/components/ui";
 import { STAGES, stageIndex } from "@/lib/meta";
@@ -75,6 +76,8 @@ export default function TodayPage() {
       </div>
 
       <TodayPlan />
+
+      <RequestsStrip />
 
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         {METRICS.map((m) => (
